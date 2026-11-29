@@ -6,6 +6,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      rollback_sha:
+        description: Full commit SHA of a previously deployed image
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -17,6 +22,7 @@ concurrency:
 jobs:
   check:
     name: Lint and test
+    if: ${{ !inputs.rollback_sha }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -52,43 +58,72 @@ jobs:
     needs: check
     runs-on: ${{ vars.DEPLOY_ARCH == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Build and save image
+      - name: Build and verify image
+        id: image
         shell: bash
         run: |
-          docker build --tag "remoteservices:$GITHUB_SHA" .
-          docker save "remoteservices:$GITHUB_SHA" | gzip > image.tar.gz
-      - uses: actions/upload-artifact@v7
-        with:
-          name: converter-image-${{ github.sha }}
-          path: image.tar.gz
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_SHA"
+          docker build --tag "$image" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" .
+          test "$(docker run --rm --entrypoint id "$image" -u)" = 10001
+          printf 'image=%s\n' "$image" >> "$GITHUB_OUTPUT"
+      - name: Publish image to GHCR
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_IMAGE: ${{ steps.image.outputs.image }}
+        run: |
+          printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$APP_IMAGE"
 
   deploy:
     name: Deploy and smoke test
     needs: build
-    if: github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true' &&
+      (needs.build.result == 'success' ||
+       (github.event_name == 'workflow_dispatch' && inputs.rollback_sha != ''))
     runs-on: [self-hosted, Linux, "${{ vars.DEPLOY_ARCH == 'arm64' && 'ARM64' || 'X64' }}", converter-deploy]
     timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: converter-image-${{ github.sha }}
-      - name: Start and verify services
+      - name: Pull, deploy and verify image
         shell: bash
         env:
-          APP_IMAGE: remoteservices:${{ github.sha }}
+          ROLLBACK_SHA: ${{ inputs.rollback_sha }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
           GRAFANA_ADMIN_PASSWORD: ${{ secrets.GRAFANA_ADMIN_PASSWORD }}
         run: |
-          docker load --input image.tar.gz
+          target_sha="${ROLLBACK_SHA:-$GITHUB_SHA}"
+          if [[ ! "$target_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'The image tag must be a full 40-character Git commit SHA.' >&2
+            exit 1
+          fi
+          export APP_IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}:$target_sha"
+
+          registry_config=$(mktemp -d)
+          trap 'rm -rf -- "$registry_config"' EXIT
+          printf '{"auths":{"ghcr.io":{}}}\n' > "$registry_config/config.json"
+          printf '%s\n' "$GHCR_TOKEN" | docker --config "$registry_config" login ghcr.io \
+            --username "$GITHUB_ACTOR" --password-stdin
+          docker --config "$registry_config" pull "$APP_IMAGE"
           docker compose up --detach --no-build --wait --wait-timeout 120
           curl --fail --silent --show-error --max-time 10 http://127.0.0.1:8000/health
+          deployed_image=$(docker inspect --format '{{.Config.Image}}' "$(docker compose ps --quiet api)")
+          test "$deployed_image" = "$APP_IMAGE"
+          printf '\nDeployed image: %s\n' "$deployed_image"
