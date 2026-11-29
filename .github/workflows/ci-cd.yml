@@ -1,0 +1,94 @@
+name: CI/CD
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-cd-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Lint and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: python -m pip install -r requirements-dev.txt
+      - run: ruff check .
+      - name: Run tests against PostgreSQL
+        shell: bash
+        run: |
+          export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+          export POSTGRES_PORT=55432
+          docker run --rm --detach --name converter-ci-db \
+            --env POSTGRES_USER=converter --env POSTGRES_DB=converter --env POSTGRES_PASSWORD \
+            --publish "127.0.0.1:$POSTGRES_PORT:5432" postgres:17-alpine
+          trap 'docker stop converter-ci-db >/dev/null' EXIT
+          for attempt in {1..30}; do
+            if docker exec converter-ci-db pg_isready -h 127.0.0.1 -U converter -d converter; then
+              python -m pytest -q
+              exit
+            fi
+            sleep 1
+          done
+          echo "PostgreSQL did not become ready" >&2
+          exit 1
+
+  build:
+    name: Build image
+    needs: check
+    runs-on: ${{ vars.DEPLOY_ARCH == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build and save image
+        shell: bash
+        run: |
+          docker build --tag "remoteservices:$GITHUB_SHA" .
+          docker save "remoteservices:$GITHUB_SHA" | gzip > image.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: converter-image-${{ github.sha }}
+          path: image.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  deploy:
+    name: Deploy and smoke test
+    needs: build
+    if: github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
+    runs-on: [self-hosted, Linux, "${{ vars.DEPLOY_ARCH == 'arm64' && 'ARM64' || 'X64' }}", converter-deploy]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: converter-image-${{ github.sha }}
+      - name: Start and verify services
+        shell: bash
+        env:
+          APP_IMAGE: remoteservices:${{ github.sha }}
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          GRAFANA_ADMIN_PASSWORD: ${{ secrets.GRAFANA_ADMIN_PASSWORD }}
+        run: |
+          docker load --input image.tar.gz
+          docker compose up --detach --no-build --wait --wait-timeout 120
+          curl --fail --silent --show-error --max-time 10 http://127.0.0.1:8000/health

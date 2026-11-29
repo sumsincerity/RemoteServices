@@ -1,0 +1,36 @@
+{
+  "uid": "currency-converter",
+  "title": "Currency Converter",
+  "schemaVersion": 39,
+  "refresh": "5s",
+  "time": {"from": "now-15m", "to": "now"},
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Requests per second",
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "reqps"}},
+      "targets": [{"refId": "A", "expr": "sum(rate(http_requests_total{job=\"converter\"}[$__rate_interval]))"}]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Server error rate (5xx)",
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "percentunit"}},
+      "targets": [{"refId": "A", "expr": "(sum(rate(http_requests_total{job=\"converter\",status=~\"5..\"}[$__rate_interval])) or 0 * sum(rate(http_requests_total{job=\"converter\"}[$__rate_interval]))) / sum(rate(http_requests_total{job=\"converter\"}[$__rate_interval]))"}]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Response time p95",
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "s"}},
+      "targets": [{"refId": "A", "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"converter\"}[$__rate_interval])))"}]
+    }
+  ]
+}

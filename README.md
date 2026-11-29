@@ -1,0 +1,63 @@
+# RemoteServices — конвертер валют
+
+Учебный REST API принимает сумму и две валюты из EUR, USD и GBP. Сервис получает справочный курс и дату его публикации из [Frankfurter](https://frankfurter.dev/), округляет результат до двух знаков по правилу `ROUND_HALF_UP` и сохраняет конвертацию в PostgreSQL.
+
+## Локальный запуск
+
+Понадобятся Docker и Compose. Скопируйте пример окружения, задайте два разных пароля в `.env` и запустите сервисы.
+
+```sh
+cp .env.example .env
+docker compose up --build --wait
+```
+
+Если Compose установлен отдельной командой, используйте `docker-compose`.
+
+- [Swagger UI](http://127.0.0.1:8000/docs) и [OpenAPI](http://127.0.0.1:8000/openapi.json)
+- [Prometheus](http://127.0.0.1:9090/targets) собирает метрики FastAPI каждые пять секунд
+- [Дашборд Grafana](http://127.0.0.1:3000/d/currency-converter) показывает запросы в секунду, долю ответов `5xx` и p95 времени ответа. Логин `admin`, начальный пароль берётся из `GRAFANA_ADMIN_PASSWORD`. Чтобы увидеть графики, отправляйте запросы к API в течение 20–30 секунд.
+
+```sh
+curl -fsS http://127.0.0.1:8000/health
+curl -fsS http://127.0.0.1:8000/conversions \
+  -H 'Content-Type: application/json' \
+  -d '{"amount":"100.00","source":"EUR","target":"USD"}'
+curl -fsS http://127.0.0.1:8000/conversions
+```
+
+`POST /conversions` возвращает `201` и сохранённую запись. Сумма должна быть больше нуля и содержать не более двух знаков после запятой и десяти до неё. Валюты должны различаться. Сумма, курс и результат возвращаются десятичными строками. Некорректные данные дают `422`. Ошибка Frankfurter даёт `502`, история при этом не меняется. `GET /conversions` отдаёт до 50 записей от новых к старым. `GET /health` возвращает `503`, если запрос к БД не проходит.
+
+`docker compose down` останавливает стек. Данные PostgreSQL, Prometheus и Grafana хранятся в именованных томах.
+
+## Разработка в `venv`
+
+Используйте Python 3.13 и активируйте имеющийся `venv`. Если окружения ещё нет, создайте его командой `python3.13 -m venv venv`. Для разработки запустите отдельный тестовый PostgreSQL на порту `55432`. Выполните команды из корня проекта в отдельной вкладке терминала.
+
+```sh
+source venv/bin/activate
+python -m pip install -r requirements-dev.txt
+export POSTGRES_PASSWORD="$(openssl rand -hex 24)" POSTGRES_PORT=55432
+docker run --rm -d --name converter-dev-db \
+  -e POSTGRES_USER=converter -e POSTGRES_DB=converter -e POSTGRES_PASSWORD \
+  -p 127.0.0.1:55432:5432 postgres:17-alpine
+docker logs converter-dev-db
+ruff check .
+python -m pytest -q
+python -m uvicorn app.main:app --reload
+```
+
+Дождитесь, пока PostgreSQL в логе закончит инициализацию и начнёт принимать подключения. Тесты используют отдельные схемы в PostgreSQL и подменяют ответы Frankfurter. Если контейнер API из Compose уже занимает порт 8000, укажите для Uvicorn `--port 8001`. После работы остановите тестовую БД командой `docker stop converter-dev-db`.
+
+## Сборка и деплой
+
+[Workflow CI/CD](.github/workflows/ci-cd.yml) запускается на pull request в `main`, при пуше в `main` и вручную. На GitHub-hosted runner выполняются Ruff и pytest с PostgreSQL. После успешной проверки другой job собирает образ с тегом коммита и передаёт его как артефакт GitHub Actions.
+
+Для деплоя понадобится отдельная Linux-VM или VPS с Docker, Compose v2, `curl` и исходящим доступом к GitHub и источникам образов. Зарегистрируйте для приватного репозитория self-hosted runner с меткой `converter-deploy`. У runner должен быть доступ к Docker. Для Linux ARM64 задайте переменную `DEPLOY_ARCH=arm64`. Значение по умолчанию соответствует x86-64. Используйте runner только для доверенного кода этого репозитория.
+
+Добавьте секреты `POSTGRES_PASSWORD` и `GRAFANA_ADMIN_PASSWORD` в **Settings → Secrets and variables → Actions**. Когда runner будет готов, добавьте переменную `DEPLOY_ENABLED=true` и запустите workflow для `main`. Деплой загрузит образ, запустит Compose и выполнит smoke-проверку `/health`. Подтверждение работы на двух машинах видно в логах job сборки и деплоя. На VPS Swagger UI и Grafana можно открыть через SSH-туннель на порты 8000 и 3000, поскольку сервисы слушают на loopback.
+
+Б1 и Б4 в [задании](https://buildin.ai/kseno/share/5256dbb3-06bd-4367-807e-e966a7794311?code=DFCSAS) называют GitLab CI или Jenkins. Возможность зачесть GitHub Actions по этим пунктам зависит от согласования с преподавателем.
+
+## Источники решений
+
+[Full Stack FastAPI Template](https://github.com/fastapi/full-stack-fastapi-template) использован как ориентир для связки FastAPI, SQLModel и PostgreSQL, настроек через переменные окружения и ожидания готовности БД в Compose. API конвертера, тесты, Docker- и CI-конфигурации и дашборд написаны для этого проекта.
