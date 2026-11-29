@@ -51,11 +51,19 @@ python -m uvicorn app.main:app --reload
 
 ## Сборка и деплой
 
-[Workflow CI/CD](.github/workflows/ci-cd.yml) запускается на pull request в `main`, при пуше в `main` и вручную. На GitHub-hosted runner выполняются Ruff и pytest с PostgreSQL. После успешной проверки другой job собирает образ с тегом коммита и передаёт его как артефакт GitHub Actions.
+[Workflow CI/CD](.github/workflows/ci-cd.yml) запускается на pull request в `main`, при пуше в `main` и вручную. На GitHub-hosted runner выполняются Ruff и pytest с PostgreSQL. Сборка проверяет, что контейнер работает с UID `10001`. Стадия `build` в [Dockerfile](Dockerfile) устанавливает зависимости, а `runtime` получает готовое окружение и код FastAPI.
+
+Сборка из `main` публикуется в GitHub Container Registry как `ghcr.io/sumsincerity/remoteservices:<SHA-коммита>`. На VPS workflow получает образ из GHCR и запускает Compose с `--no-build`. Для публикации и загрузки используется `GITHUB_TOKEN` с правами `packages: write` и `packages: read` соответственно.
 
 Для деплоя понадобится отдельная Linux-VM или VPS с Docker, Compose v2, `curl` и исходящим доступом к GitHub и источникам образов. Зарегистрируйте для приватного репозитория self-hosted runner с меткой `converter-deploy`. У runner должен быть доступ к Docker. Для Linux ARM64 задайте переменную `DEPLOY_ARCH=arm64`. Значение по умолчанию соответствует x86-64. Используйте runner только для доверенного кода этого репозитория.
 
-Добавьте секреты `POSTGRES_PASSWORD` и `GRAFANA_ADMIN_PASSWORD` в **Settings → Secrets and variables → Actions**. Когда runner будет готов, добавьте переменную `DEPLOY_ENABLED=true` и запустите workflow для `main`. Деплой загрузит образ, запустит Compose и выполнит smoke-проверку `/health`. Подтверждение работы на двух машинах видно в логах job сборки и деплоя. На VPS Swagger UI и Grafana можно открыть через SSH-туннель на порты 8000 и 3000, поскольку сервисы слушают на loopback.
+Добавьте секреты `POSTGRES_PASSWORD` и `GRAFANA_ADMIN_PASSWORD` в **Settings → Secrets and variables → Actions**. Когда runner будет готов, добавьте переменную `DEPLOY_ENABLED=true` и запустите workflow для `main`. В логе деплоя видны результат `/health` и строка `Deployed image` с фактическим тегом запущенного контейнера. На VPS Swagger UI и Grafana можно открыть через SSH-туннель на порты 8000 и 3000, поскольку сервисы слушают на loopback.
+
+### Откат для демонстрации
+
+1. Разверните две версии из разных коммитов `main`. Возьмите полный 40-символьный SHA предыдущей версии из её лога `Deployed image`.
+2. В **Actions → CI/CD → Run workflow** выберите `main` и введите этот SHA в `rollback_sha`.
+3. После успешного деплоя сравните `Deployed image` с предыдущим тегом и покажите результат `/health`. При откате workflow скачивает выбранный образ из GHCR и переключает контейнер FastAPI. Том PostgreSQL сохраняется.
 
 Б1 и Б4 в [задании](https://buildin.ai/kseno/share/5256dbb3-06bd-4367-807e-e966a7794311?code=DFCSAS) называют GitLab CI или Jenkins. Возможность зачесть GitHub Actions по этим пунктам зависит от согласования с преподавателем.
 
