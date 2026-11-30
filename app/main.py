@@ -139,7 +139,8 @@ def create_conversion(
     conversion: ConversionRequest, session: DatabaseSession
 ) -> Conversion:
     try:
-        url = f"https://api.frankfurter.dev/v2/rate/{conversion.source}/{conversion.target}"
+        base_url = os.getenv("FRANKFURTER_BASE_URL", "https://api.frankfurter.dev")
+        url = f"{base_url}/v2/rate/{conversion.source}/{conversion.target}"
         response = httpx.get(url, timeout=5)
         response.raise_for_status()
         rate = ExchangeRate.model_validate(

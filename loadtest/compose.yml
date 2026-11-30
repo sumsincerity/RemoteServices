@@ -1,0 +1,30 @@
+services:
+  api:
+    environment:
+      FRANKFURTER_BASE_URL: http://frankfurter-stub:8080
+    ports: !override []
+    depends_on:
+      frankfurter-stub:
+        condition: service_started
+
+  frankfurter-stub:
+    image: python:3.13-slim
+    command: ["python", "-m", "http.server", "8080", "--directory", "/stub"]
+    volumes:
+      - ./loadtest/stub:/stub:ro
+
+  loadtest-proxy:
+    image: nginx:stable-alpine
+    volumes:
+      - ./loadtest/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "127.0.0.1:18080:8080"
+    networks: [default, ingress]
+    depends_on:
+      api:
+        condition: service_healthy
+
+networks:
+  default:
+    internal: true
+  ingress: {}
