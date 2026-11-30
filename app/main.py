@@ -10,7 +10,7 @@ from typing import Annotated, Literal, Self
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, ConfigDict, model_validator
 from sqlalchemy import URL, DateTime, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Field, Session, SQLModel, create_engine, select
@@ -20,6 +20,12 @@ Rate = Annotated[Decimal, Field(gt=0, max_digits=16, decimal_places=10)]
 
 
 class ConversionRequest(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [{"amount": "10.00", "source": "EUR", "target": "USD"}]
+        }
+    )
+
     amount: Annotated[Decimal, Field(gt=0, max_digits=12, decimal_places=2)]
     source: Currency
     target: Currency
@@ -60,6 +66,10 @@ class ConversionResponse(BaseModel):
     rate_date: date
     result: Decimal
     created_at: datetime
+
+
+class ErrorResponse(BaseModel):
+    detail: str
 
 
 def database_engine():
@@ -133,7 +143,16 @@ def health(session: DatabaseSession) -> dict[str, str]:
     "/conversions",
     status_code=201,
     response_model=ConversionResponse,
-    responses={502: {"description": "Frankfurter could not provide an exchange rate"}},
+    responses={
+        400: {
+            "model": ErrorResponse,
+            "description": "The request body could not be parsed",
+        },
+        502: {
+            "model": ErrorResponse,
+            "description": "Frankfurter could not provide an exchange rate",
+        },
+    },
 )
 def create_conversion(
     conversion: ConversionRequest, session: DatabaseSession

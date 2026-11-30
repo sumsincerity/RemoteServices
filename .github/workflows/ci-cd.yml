@@ -53,9 +53,39 @@ jobs:
           echo "PostgreSQL did not become ready" >&2
           exit 1
 
+  contract:
+    name: Verify OpenAPI contract with Schemathesis
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: python -m pip install schemathesis==4.34.4
+      - name: Test the OpenAPI contract in an isolated stack
+        shell: bash
+        run: |
+          export POSTGRES_PASSWORD="$(openssl rand -hex 24)" GRAFANA_ADMIN_PASSWORD=unused
+          compose=(docker compose -p remoteservices-contract -f docker-compose.yml -f loadtest/compose.yml)
+          trap '"${compose[@]}" down --volumes' EXIT
+          "${compose[@]}" up --build --detach --wait --wait-timeout 120 loadtest-proxy
+          schemathesis run http://127.0.0.1:18080/openapi.json --wait-for-schema 15 \
+            --phases examples,coverage,fuzzing --max-examples 30 \
+            --checks not_a_server_error,status_code_conformance,content_type_conformance,response_schema_conformance \
+            --report junit --report-junit-path "$RUNNER_TEMP/openapi-contract.xml"
+      - uses: actions/upload-artifact@v7
+        if: ${{ always() }}
+        with:
+          name: openapi-contract-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/openapi-contract.xml
+
   build:
     name: Build image
-    needs: check
+    needs: contract
     runs-on: ${{ vars.DEPLOY_ARCH == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
@@ -75,6 +105,21 @@ jobs:
             --label "org.opencontainers.image.revision=$GITHUB_SHA" .
           test "$(docker run --rm --entrypoint id "$image" -u)" = 10001
           printf 'image=%s\n' "$image" >> "$GITHUB_OUTPUT"
+      - name: Scan image for critical vulnerabilities with Trivy
+        shell: bash
+        env:
+          APP_IMAGE: ${{ steps.image.outputs.image }}
+        run: |
+          docker save "$APP_IMAGE" --output "$RUNNER_TEMP/trivy-image.tar"
+          docker run --rm --mount "type=bind,src=$RUNNER_TEMP/trivy-image.tar,dst=/scan/image.tar,readonly" \
+            aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb \
+            image --input /scan/image.tar --scanners vuln --severity CRITICAL --exit-code 1 \
+            | tee "$RUNNER_TEMP/trivy.txt"
+      - uses: actions/upload-artifact@v7
+        if: ${{ always() }}
+        with:
+          name: trivy-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/trivy.txt
       - name: Publish image to GHCR
         if: github.ref == 'refs/heads/main'
         shell: bash
