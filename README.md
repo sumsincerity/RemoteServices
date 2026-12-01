@@ -65,7 +65,9 @@ python -m uvicorn app.main:app --reload
 
 Для деплоя понадобится отдельная Linux-VM или VPS с Docker, Compose v2, `curl` и исходящим доступом к GitHub и источникам образов. Зарегистрируйте для приватного репозитория self-hosted runner с меткой `converter-deploy`. У runner должен быть доступ к Docker. Для Linux ARM64 задайте переменную `DEPLOY_ARCH=arm64`. Значение по умолчанию соответствует x86-64. Используйте runner только для доверенного кода этого репозитория.
 
-Добавьте секреты `POSTGRES_PASSWORD` и `GRAFANA_ADMIN_PASSWORD` в **Settings → Secrets and variables → Actions**. Когда runner будет готов, добавьте переменную `DEPLOY_ENABLED=true` и запустите workflow для `main`. В логе деплоя видны результат `/health` и строка `Deployed image` с фактическим тегом запущенного контейнера. На VPS Swagger UI и Grafana можно открыть через SSH-туннель на порты 8000 и 3000, поскольку сервисы слушают на loopback.
+Добавьте секреты `POSTGRES_PASSWORD` и `GRAFANA_ADMIN_PASSWORD` в **Settings → Secrets and variables → Actions**. Когда runner будет готов, добавьте переменную `DEPLOY_ENABLED=true` и запустите workflow для `main`. В логе деплоя видны результат `/health` и строка `Deployed image` с фактическим тегом запущенного контейнера.
+
+Деплой включает профиль `public` и запускает Nginx на TCP-порту `80` VPS. После открытия порта в сетевых правилах хостинга Swagger доступен по `http://<адрес-VPS>/docs`, а API — по `http://<адрес-VPS>/conversions`. Prometheus и Grafana доступны через SSH-туннель на `9090` и `3000`. При обычном локальном запуске Compose публичный прокси выключен.
 
 ### Откат для демонстрации
 

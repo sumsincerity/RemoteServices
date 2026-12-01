@@ -149,6 +149,7 @@ jobs:
       - name: Pull, deploy and verify image
         shell: bash
         env:
+          COMPOSE_PROFILES: public
           ROLLBACK_SHA: ${{ inputs.rollback_sha }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
@@ -169,6 +170,7 @@ jobs:
           docker --config "$registry_config" pull "$APP_IMAGE"
           docker compose up --detach --no-build --wait --wait-timeout 120
           curl --fail --silent --show-error --max-time 10 http://127.0.0.1:8000/health
+          curl --fail --silent --show-error --max-time 10 http://127.0.0.1/health
           deployed_image=$(docker inspect --format '{{.Config.Image}}' "$(docker compose ps --quiet api)")
           test "$deployed_image" = "$APP_IMAGE"
           printf '\nDeployed image: %s\n' "$deployed_image"
