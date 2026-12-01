@@ -1,5 +1,6 @@
 /.env
 .DS_Store
+/.hypothesis/
 /venv/
 /.venv/
 __pycache__/

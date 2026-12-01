@@ -2,6 +2,8 @@
 
 Учебный REST API принимает сумму и две валюты из EUR, USD, GBP и RUB. Сервис получает справочный курс и дату его публикации из Frankfurter v2, округляет результат до двух знаков по правилу `ROUND_HALF_UP` и сохраняет конвертацию в PostgreSQL. [Поддержка RUB во Frankfurter](https://frankfurter.dev/ru/currencies/rub/)
 
+Из [официального шаблона FastAPI](https://github.com/fastapi/full-stack-fastapi-template) взяты идеи подключения SQLModel к PostgreSQL, настройки через переменные окружения и ожидания готовности БД. Код конвертера, Dockerfile, Compose и workflow написаны для этой работы.
+
 ## Локальный запуск
 
 Понадобятся Docker и Compose. Скопируйте пример окружения, задайте два разных пароля в `.env` и запустите сервисы.
@@ -15,7 +17,7 @@ docker compose up --build --wait
 
 - [Swagger UI](http://127.0.0.1:8000/docs) и [OpenAPI](http://127.0.0.1:8000/openapi.json)
 - [Prometheus](http://127.0.0.1:9090/targets) собирает метрики FastAPI каждые пять секунд
-- [Дашборд Grafana](http://127.0.0.1:3000/d/currency-converter) показывает запросы в секунду, долю ответов `5xx`, p95 обработки запросов и p95 обращения за курсом и записи в БД. Логин `admin`, начальный пароль берётся из `GRAFANA_ADMIN_PASSWORD`. Чтобы увидеть графики, отправляйте запросы к API в течение 20–30 секунд.
+- [Дашборд Grafana](http://127.0.0.1:3000/d/currency-converter) показывает запросы в секунду, долю ответов `5xx`, p95 времени ответа, доступность сбора метрик и p95 двух шагов конвертации. Логин `admin`, начальный пароль берётся из `GRAFANA_ADMIN_PASSWORD`. Чтобы увидеть данные на графиках трафика, отправляйте запросы `GET /conversions` в течение 20–30 секунд.
 
 ```sh
 curl -fsS http://127.0.0.1:8000/health
@@ -80,7 +82,7 @@ python -m uvicorn app.main:app --reload
 
 [JMeter-план](loadtest/converter.jmx) проверяет `GET /health`, `POST /conversions` и `GET /conversions`. Он поднимает нагрузку ступенями по 20 секунд с 2, 4 и 8 клиентами и делает паузу 150 мс перед запросом. Каждый поток запоминает идентификатор из своего ответа POST и находит запись с этим идентификатором и ожидаемым результатом в истории. В адресе API используются свойства `host`, `port` и `protocol`.
 
-После обычного деплоя отдельный Compose-проект `remoteservices-loadtest` поднимается на VPS. У него свои PostgreSQL, статическая заглушка Frankfurter, Prometheus и Grafana. JMeter работает на GitHub-hosted runner и обращается к тестовому API через SSH-туннель на `127.0.0.1:18080` VPS. Через тот же туннель адрес `http://localhost:18080/d/currency-converter/currency-converter` открывает Grafana. Nginx различает тестовый API и дашборд по заголовку Host. На pull request короткий прогон проверяет сам JMX и экспорт Grafana в одноразовом стеке.
+После обычного деплоя отдельный Compose-проект `remoteservices-loadtest` поднимается на VPS. У него свои PostgreSQL, статическая заглушка Frankfurter, Prometheus и Grafana. JMeter работает на GitHub-hosted runner и обращается к тестовому API через SSH-туннель на `127.0.0.1:18080` VPS. Через тот же туннель адрес `http://localhost:18080/d/currency-converter` открывает Grafana. Nginx различает тестовый API и дашборд по заголовку Host. На pull request короткий прогон проверяет сам JMX и экспорт Grafana в одноразовом стеке.
 
 Для запуска зарегистрируйте на VPS отдельного SSH-пользователя `jmeter-tunnel` с ключом для перенаправления только на `127.0.0.1:18080`. В настройках GitHub Actions сохраните закрытый ключ в секрете `LOADTEST_SSH_KEY`, доверенный ключ хоста в `LOADTEST_KNOWN_HOSTS`, адрес VPS в переменной `LOADTEST_SSH_HOST` и включите `LOADTEST_ENABLED=true`. Запустите новый CI/CD для ветки `main` с пустым `rollback_sha`.
 

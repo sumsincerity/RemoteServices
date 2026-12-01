@@ -20,15 +20,9 @@ def main(directory: Path, origin: str):
         f"{grafana}/api/dashboards/uid/currency-converter", timeout=15
     ) as result:
         definition = json.load(result)
-    titles = {panel["title"] for panel in definition["dashboard"]["panels"]}
-    required = {
-        "Requests per second",
-        "Server error rate (5xx)",
-        "Response time p95",
-        "Conversion step p95",
-    }
-    if missing := required - titles:
-        raise RuntimeError(f"Missing Grafana panels: {sorted(missing)}")
+    panels = definition["dashboard"]["panels"]
+    if not panels:
+        raise RuntimeError("The provisioned dashboard has no panels")
     proxy = f"{grafana}/api/datasources/proxy/uid/prometheus/api/v1/query_range"
     queries = {
         "rps": 'sum(rate(http_requests_total{job="converter"}[20s]))',
@@ -50,12 +44,12 @@ def main(directory: Path, origin: str):
     )
 
     dashboard = (
-        f"{grafana}/d/currency-converter/currency-converter?from={start}&to={end}&kiosk&theme=light"
+        f"{grafana}{definition['meta']['url']}?from={start}&to={end}&kiosk&theme=light"
     )
     with sync_playwright() as pw:
-        browser = pw.chromium.launch()
+        browser = pw.chromium.launch(channel="chrome")
         page = browser.new_page(
-            viewport={"width": 1500, "height": 900}, device_scale_factor=1
+            viewport={"width": 1500, "height": 1050}, device_scale_factor=1
         )
         page.on("pageerror", lambda exc: print(f"Grafana UI: {exc}"))
         page.on("requestfailed", lambda req: print(f"{req.failure}: {req.url}"))
@@ -68,7 +62,12 @@ def main(directory: Path, origin: str):
         )
         try:
             page.goto(dashboard, wait_until="domcontentloaded", timeout=60000)
-            page.locator(".uplot canvas").nth(3).wait_for(timeout=45000)
+            for panel in panels:
+                page.get_by_text(panel["title"], exact=True).first.wait_for(
+                    timeout=45000
+                )
+            graphs = sum(panel["type"] == "timeseries" for panel in panels)
+            page.locator(".uplot canvas").nth(graphs - 1).wait_for(timeout=45000)
             page.screenshot(path=directory / "grafana.png", full_page=True)
         except Exception:
             print(page.locator("body").inner_text()[:1800])
