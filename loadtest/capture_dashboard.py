@@ -26,6 +26,7 @@ def main(directory: Path, origin: str):
     proxy = f"{grafana}/api/datasources/proxy/uid/prometheus/api/v1/query_range"
     queries = {
         "rps": 'sum(rate(http_requests_total{job="converter"}[20s]))',
+        "api_cpu_cores": 'sum(rate(process_cpu_seconds_total{job="converter"}[20s]))',
         "api_p95": 'histogram_quantile(0.95,sum by (le)(rate(http_request_duration_seconds_bucket{job="converter"}[20s])))',
         "step_p95": 'histogram_quantile(0.95,sum by (le,step)(rate(conversion_step_duration_seconds_bucket{job="converter"}[20s])))',
     }
