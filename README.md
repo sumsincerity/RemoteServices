@@ -1,7 +1,7 @@
 # RemoteServices — конвертер валют
 нейрослоп ебейший
 
-Учебный REST API принимает сумму и две валюты из EUR, USD и GBP. Сервис получает справочный курс и дату его публикации из [Frankfurter](https://frankfurter.dev/), округляет результат до двух знаков по правилу `ROUND_HALF_UP` и сохраняет конвертацию в PostgreSQL.
+Учебный REST API принимает сумму и две валюты из EUR, USD, GBP и RUB. Сервис получает справочный курс и дату его публикации из Frankfurter v2, округляет результат до двух знаков по правилу `ROUND_HALF_UP` и сохраняет конвертацию в PostgreSQL. [Поддержка RUB во Frankfurter](https://frankfurter.dev/ru/currencies/rub/)
 
 ## Локальный запуск
 
@@ -22,7 +22,7 @@ docker compose up --build --wait
 curl -fsS http://127.0.0.1:8000/health
 curl -fsS http://127.0.0.1:8000/conversions \
   -H 'Content-Type: application/json' \
-  -d '{"amount":"100.00","source":"EUR","target":"USD"}'
+  -d '{"amount":"1000.00","source":"RUB","target":"USD"}'
 curl -fsS http://127.0.0.1:8000/conversions
 ```
 
@@ -32,22 +32,30 @@ curl -fsS http://127.0.0.1:8000/conversions
 
 ## Разработка в `venv`
 
-Используйте Python 3.13 и активируйте имеющийся `venv`. Если окружения ещё нет, создайте его командой `python3.13 -m venv venv`. Для разработки запустите отдельный тестовый PostgreSQL на порту `55432`. Выполните команды из корня проекта в отдельной вкладке терминала.
+Используйте Python 3.13 и активируйте имеющийся `venv`. Если окружения ещё нет, создайте его командой `python3.13 -m venv venv`. Для тестов запустите Docker и выполните из корня проекта:
 
 ```sh
 source venv/bin/activate
 python -m pip install -r requirements-dev.txt
+ruff check .
+pytest -q
+```
+
+Если `POSTGRES_PASSWORD` не задан, pytest запускает временный PostgreSQL на свободном локальном порту и удаляет контейнер после тестов. Если пароль задан, тесты используют настроенное подключение. Для каждой проверки создаётся отдельная схема в PostgreSQL, ответы Frankfurter подменяются.
+
+Для запуска Uvicorn из `venv` можно поднять отдельную БД на порту `55432` в новой вкладке терминала:
+
+```sh
+source venv/bin/activate
 export POSTGRES_PASSWORD="$(openssl rand -hex 24)" POSTGRES_PORT=55432
 docker run --rm -d --name converter-dev-db \
   -e POSTGRES_USER=converter -e POSTGRES_DB=converter -e POSTGRES_PASSWORD \
   -p 127.0.0.1:55432:5432 postgres:17-alpine
 docker logs converter-dev-db
-ruff check .
-python -m pytest -q
 python -m uvicorn app.main:app --reload
 ```
 
-Дождитесь, пока PostgreSQL в логе закончит инициализацию и начнёт принимать подключения. Тесты используют отдельные схемы в PostgreSQL и подменяют ответы Frankfurter. Если контейнер API из Compose уже занимает порт 8000, укажите для Uvicorn `--port 8001`. После работы остановите тестовую БД командой `docker stop converter-dev-db`.
+Дождитесь, пока PostgreSQL в логе закончит инициализацию и начнёт принимать подключения. Если контейнер API из Compose уже занимает порт 8000, укажите для Uvicorn `--port 8001`. После работы остановите БД командой `docker stop converter-dev-db`.
 
 ## Сборка и деплой
 
@@ -65,6 +73,8 @@ python -m uvicorn app.main:app --reload
 2. В **Actions → CI/CD → Run workflow** выберите `main` и введите этот SHA в `rollback_sha`.
 3. После успешного деплоя сравните `Deployed image` с предыдущим тегом и покажите результат `/health`. При откате workflow скачивает выбранный образ из GHCR и переключает контейнер FastAPI. Том PostgreSQL сохраняется.
 
+После записи первой операции с `RUB` выбирайте для отката образ с поддержкой `RUB`. Более ранние образы не смогут вернуть рублёвые записи в `GET /conversions`.
+
 ### Нагрузочный тест В3
 
 [JMeter-план](loadtest/converter.jmx) проверяет `GET /health`, `POST /conversions` и `GET /conversions`. Он поднимает нагрузку ступенями по 20 секунд с 2, 5 и 10 клиентами. Проверки HTTP-кода и JSON подтверждают конвертацию по фиксированному курсу и появление результата в истории. В адресе API используются свойства `host`, `port` и `protocol`.
@@ -78,10 +88,4 @@ python -m uvicorn app.main:app --reload
 ### Модули В4
 
 - **Безопасность образа.** Trivy сканирует собранный образ FastAPI перед публикацией в GHCR. Уязвимость уровня `CRITICAL` останавливает сборочный job и блокирует публикацию и обычный деплой. Отчёт доступен в логе и артефакте `trivy-<run_id>-<attempt>`.
-- **Контракт API.** Job `Verify OpenAPI contract with Schemathesis` запускает отдельный экземпляр API с тестовой PostgreSQL и заглушкой всех шести валютных пар. Он загружает `/openapi.json`, отправляет примеры и сгенерированные запросы, проверяет коды, типы и схемы ответов. Результат сохраняется как JUnit XML в артефакте `openapi-contract-<run_id>-<attempt>`.
-
-Б1 и Б4 в [задании](https://buildin.ai/kseno/share/5256dbb3-06bd-4367-807e-e966a7794311?code=DFCSAS) называют GitLab CI или Jenkins. Возможность зачесть GitHub Actions по этим пунктам зависит от согласования с преподавателем.
-
-## Источники решений
-
-[Full Stack FastAPI Template](https://github.com/fastapi/full-stack-fastapi-template) использован как ориентир для связки FastAPI, SQLModel и PostgreSQL, настроек через переменные окружения и ожидания готовности БД в Compose. API конвертера, тесты, Docker- и CI-конфигурации и дашборд написаны для этого проекта.
+- **Контракт API.** Job `Verify OpenAPI contract with Schemathesis` запускает отдельный экземпляр API с тестовой PostgreSQL и заглушкой для всех поддерживаемых валютных пар. Он загружает `/openapi.json`, отправляет примеры и сгенерированные запросы, проверяет коды, типы и схемы ответов. Результат сохраняется как JUnit XML в артефакте `openapi-contract-<run_id>-<attempt>`.

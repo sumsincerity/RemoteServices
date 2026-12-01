@@ -1,5 +1,9 @@
+import os
+import subprocess
 from datetime import date
 from decimal import Decimal
+from secrets import token_hex
+from shutil import which
 from uuid import uuid4
 
 import httpx
@@ -14,8 +18,59 @@ PAYLOAD = {"amount": "10.05", "source": "EUR", "target": "USD"}
 RATE = {"date": "2026-11-30", "base": "EUR", "quote": "USD", "rate": 1.1}
 
 
+@pytest.fixture(scope="session")
+def postgres():
+    if os.getenv("POSTGRES_PASSWORD"):
+        yield
+        return
+
+    docker = which("docker")
+    if docker is None:
+        pytest.exit(
+            "Start Docker or configure a test PostgreSQL (see README.md).", returncode=2
+        )
+
+    container = f"remoteservices-test-{uuid4().hex}"
+    settings = {
+        "POSTGRES_USER": "converter",
+        "POSTGRES_DB": "converter",
+        "POSTGRES_PASSWORD": token_hex(24),
+    }
+    variables = [f"--env={name}" for name in settings]
+    start = [docker, "run", "-d", "--rm", f"--name={container}", *variables]
+    start += ["--publish=127.0.0.1::5432", "postgres:17-alpine"]
+    ready = (
+        "until pg_isready -q -h 127.0.0.1 -U converter -d converter; do sleep 1; done"
+    )
+    try:
+        subprocess.run(
+            start, env=os.environ | settings, stdout=subprocess.DEVNULL, check=True
+        )
+        subprocess.run(
+            [docker, "exec", container, "timeout", "30", "sh", "-c", ready], check=True
+        )
+        address = subprocess.check_output(
+            [docker, "port", container, "5432/tcp"], text=True
+        )
+        settings["POSTGRES_HOST"] = "127.0.0.1"
+        settings["POSTGRES_PORT"] = address.strip().rsplit(":", 1)[1]
+        with pytest.MonkeyPatch.context() as environment:
+            for name, value in settings.items():
+                environment.setenv(name, value)
+            yield
+    except subprocess.CalledProcessError:
+        pytest.exit(
+            "Could not start temporary PostgreSQL. Check Docker output above.",
+            returncode=2,
+        )
+    finally:
+        subprocess.run(
+            [docker, "rm", "-f", container], capture_output=True, check=False
+        )
+
+
 @pytest.fixture
-def database(monkeypatch):
+def database(monkeypatch, postgres):
     engine = main.database_engine()
     schema = f"test_{uuid4().hex}"
     with engine.begin() as connection:
@@ -36,20 +91,40 @@ def client(database):
         yield client
 
 
-def test_conversion_rounds_and_persists(client, monkeypatch):
+@pytest.mark.parametrize(
+    ("payload", "rate", "result"),
+    [
+        (PAYLOAD, RATE, "11.06"),
+        (
+            {"amount": "1000.00", "source": "RUB", "target": "USD"},
+            RATE | {"base": "RUB", "rate": 0.012345},
+            "12.35",
+        ),
+        (
+            {"amount": "10.05", "source": "EUR", "target": "RUB"},
+            RATE | {"quote": "RUB", "rate": 89.9},
+            "903.50",
+        ),
+    ],
+)
+def test_conversion_rounds_and_persists(client, monkeypatch, payload, rate, result):
     def get_rate(url, *, timeout):
-        assert url == "https://api.frankfurter.dev/v2/rate/EUR/USD"
+        assert url == (
+            f"https://api.frankfurter.dev/v2/rate/{payload['source']}/{payload['target']}"
+        )
         assert timeout == 5
-        return httpx.Response(200, json=RATE, request=httpx.Request("GET", url))
+        return httpx.Response(200, json=rate, request=httpx.Request("GET", url))
 
     monkeypatch.setattr(main.httpx, "get", get_rate)
-    response = client.post("/conversions", json=PAYLOAD)
+    response = client.post("/conversions", json=payload)
 
     assert response.status_code == 201
     conversion = response.json()
-    assert conversion["result"] == "11.06"
-    assert conversion["rate_date"] == RATE["date"]
-    assert Decimal(conversion["rate"]) == Decimal("1.1")
+    assert conversion["source"] == payload["source"]
+    assert conversion["target"] == payload["target"]
+    assert conversion["result"] == result
+    assert conversion["rate_date"] == rate["date"]
+    assert Decimal(conversion["rate"]) == Decimal(str(rate["rate"]))
     assert client.get("/conversions").json() == [conversion]
 
 

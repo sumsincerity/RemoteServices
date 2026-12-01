@@ -15,14 +15,17 @@ from sqlalchemy import URL, DateTime, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Field, Session, SQLModel, create_engine, select
 
-Currency = Literal["EUR", "USD", "GBP"]
+Currency = Literal["EUR", "USD", "GBP", "RUB"]
 Rate = Annotated[Decimal, Field(gt=0, max_digits=16, decimal_places=10)]
 
 
 class ConversionRequest(BaseModel):
     model_config = ConfigDict(
         json_schema_extra={
-            "examples": [{"amount": "10.00", "source": "EUR", "target": "USD"}]
+            "examples": [
+                {"amount": "10.00", "source": "EUR", "target": "USD"},
+                {"amount": "1000.00", "source": "RUB", "target": "USD"},
+            ]
         }
     )
 
