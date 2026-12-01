@@ -135,6 +135,7 @@ jobs:
           GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 24)
           export POSTGRES_PASSWORD GRAFANA_ADMIN_PASSWORD
           docker image inspect "$APP_IMAGE" >/dev/null
+          docker info --format 'Load test host: {{.NCPU}} CPUs, {{.MemTotal}} bytes RAM, {{.Architecture}}'
           compose=(docker compose -p remoteservices-loadtest -f docker-compose.yml -f loadtest/compose.yml)
           "${compose[@]}" down --volumes
           "${compose[@]}" up --detach --no-build --wait --wait-timeout 180 loadtest-proxy grafana

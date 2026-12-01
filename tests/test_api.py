@@ -9,7 +9,9 @@ from uuid import uuid4
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from prometheus_client import REGISTRY
+from sqlalchemy import event, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, create_engine
 
 from app import main
@@ -107,7 +109,9 @@ def client(database):
         ),
     ],
 )
-def test_conversion_rounds_and_persists(client, monkeypatch, payload, rate, result):
+def test_conversion_rounds_and_persists(
+    client, database, monkeypatch, payload, rate, result
+):
     def get_rate(request, **kwargs):
         assert str(request.url) == (
             f"https://api.frankfurter.dev/v2/rate/{payload['source']}/{payload['target']}"
@@ -116,9 +120,19 @@ def test_conversion_rounds_and_persists(client, monkeypatch, payload, rate, resu
         return httpx.Response(200, json=rate, request=request)
 
     monkeypatch.setattr(main.app.state.rates, "send", get_rate)
-    response = client.post("/conversions", json=payload)
+    statements = []
+
+    def record_statement(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement.split(maxsplit=1)[0].upper())
+
+    event.listen(database, "before_cursor_execute", record_statement)
+    try:
+        response = client.post("/conversions", json=payload)
+    finally:
+        event.remove(database, "before_cursor_execute", record_statement)
 
     assert response.status_code == 201
+    assert statements == ["INSERT"]
     conversion = response.json()
     assert conversion["source"] == payload["source"]
     assert conversion["target"] == payload["target"]
@@ -180,10 +194,15 @@ def test_provider_failure_does_not_create_history(client, monkeypatch, failure):
 
 
 def test_health_and_metrics(client, database, monkeypatch):
+    def completed(status):
+        return REGISTRY.get_sample_value("http_requests_total", {"status": status}) or 0
+
+    before = completed("200")
     assert client.get("/health").json() == {"status": "ok"}
     assert client.get("/conversions").status_code == 200
     metrics = client.get("/metrics")
     assert metrics.status_code == 200
+    assert completed("200") == before + 1
     assert 'http_requests_total{status="200"}' in metrics.text
     assert "http_request_duration_seconds_bucket" in metrics.text
 
@@ -193,5 +212,9 @@ def test_health_and_metrics(client, database, monkeypatch):
     monkeypatch.setattr(main.app.state, "engine", broken)
     try:
         assert client.get("/health").status_code == 503
+        failures = completed("500")
+        with pytest.raises(SQLAlchemyError):
+            client.get("/conversions")
+        assert completed("500") == failures + 1
     finally:
         broken.dispose()
