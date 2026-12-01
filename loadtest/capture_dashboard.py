@@ -15,7 +15,7 @@ def main(directory: Path, origin: str):
         samples = list(csv.DictReader(source))
     start = min(int(s["timeStamp"]) for s in samples)
     end = max(int(s["timeStamp"]) + int(s["elapsed"]) for s in samples)
-    grafana = f"{origin.rstrip('/')}/grafana"
+    grafana = origin.rstrip("/")
     with urlopen(
         f"{grafana}/api/dashboards/uid/currency-converter", timeout=15
     ) as result:
@@ -50,7 +50,7 @@ def main(directory: Path, origin: str):
     )
 
     dashboard = (
-        f"{grafana}/d/currency-converter/currency-converter?from={start}&to={end}&kiosk"
+        f"{grafana}/d/currency-converter/currency-converter?from={start}&to={end}&kiosk&theme=light"
     )
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
@@ -58,6 +58,8 @@ def main(directory: Path, origin: str):
             viewport={"width": 1500, "height": 900}, device_scale_factor=1
         )
         page.on("pageerror", lambda exc: print(f"Grafana UI: {exc}"))
+        page.on("requestfailed", lambda req: print(f"{req.failure}: {req.url}"))
+        page.on("console", lambda msg: print(msg.text) if msg.type == "error" else None)
         page.on(
             "response",
             lambda r: (

@@ -24,12 +24,10 @@ services:
   grafana:
     ports: !override []
     environment:
-      GF_SERVER_ROOT_URL: http://127.0.0.1:18080/grafana/
-      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      GF_SERVER_ROOT_URL: http://localhost:18080/
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
-    healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/grafana/api/health"]
 
   loadtest-proxy:
     image: nginx:stable-alpine
