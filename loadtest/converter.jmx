@@ -2,7 +2,7 @@
 <jmeterTestPlan version="1.2" properties="5.0" jmeter="5.6.3">
   <hashTree>
     <TestPlan guiclass="TestPlanGui" testclass="TestPlan" testname="Currency converter load test" enabled="true">
-      <stringProp name="TestPlan.comments">Three 20 second steps with 2, 4 and 8 users. Run against the isolated stack with stub rates.</stringProp>
+      <stringProp name="TestPlan.comments">Three 20 second steps with 2, 4 and 12 users. Run against the isolated stack with stub rates.</stringProp>
     </TestPlan>
     <hashTree>
       <ConfigTestElement guiclass="HttpDefaultsGui" testclass="ConfigTestElement" testname="API endpoint" enabled="true">
@@ -22,13 +22,13 @@
         </collectionProp>
       </HeaderManager>
       <hashTree />
-      <ThreadGroup guiclass="ThreadGroupGui" testclass="ThreadGroup" testname="2 → 4 → 8 concurrent users" enabled="true">
+      <ThreadGroup guiclass="ThreadGroupGui" testclass="ThreadGroup" testname="2 → 4 → 12 concurrent users" enabled="true">
         <stringProp name="ThreadGroup.on_sample_error">continue</stringProp>
         <elementProp name="ThreadGroup.main_controller" elementType="LoopController" guiclass="LoopControlPanel" testclass="LoopController" testname="Loop Controller">
           <stringProp name="LoopController.loops">-1</stringProp>
           <boolProp name="LoopController.continue_forever">false</boolProp>
         </elementProp>
-        <stringProp name="ThreadGroup.num_threads">8</stringProp>
+        <stringProp name="ThreadGroup.num_threads">12</stringProp>
         <stringProp name="ThreadGroup.ramp_time">0</stringProp>
         <boolProp name="ThreadGroup.scheduler">true</boolProp>
         <stringProp name="ThreadGroup.duration">${__groovy(3 * (props.getProperty('step_seconds') ?: '20').toInteger())}</stringProp>
