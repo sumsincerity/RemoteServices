@@ -1,6 +1,6 @@
 import json
 import os
-from collections.abc import Iterator
+from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal
@@ -8,12 +8,14 @@ from time import perf_counter
 from typing import Annotated, Literal, Self, get_args
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 from pydantic import BaseModel, ConfigDict, WithJsonSchema, model_validator
-from sqlalchemy import URL, DateTime, text
+from sqlalchemy import URL, DateTime, insert, select, text
+from sqlalchemy.engine import RowMapping
 from sqlalchemy.exc import SQLAlchemyError
-from sqlmodel import Field, Session, SQLModel, create_engine, select
+from sqlmodel import Field, SQLModel, create_engine
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 Currency = Literal["EUR", "USD", "GBP", "RUB"]
 CURRENCIES = get_args(Currency)
@@ -103,6 +105,11 @@ class ConversionResponse(BaseModel):
     created_at: datetime
 
 
+conversions = Conversion.__table__
+insert_conversion = insert(conversions).returning(conversions)
+latest_conversions = select(conversions).order_by(conversions.c.id.desc()).limit(50)
+
+
 class ErrorResponse(BaseModel):
     detail: str
 
@@ -121,7 +128,12 @@ def database_engine():
         port=int(os.getenv("POSTGRES_PORT", "5432")),
         database=os.getenv("POSTGRES_DB", "converter"),
     )
-    return create_engine(url, pool_pre_ping=True, connect_args={"connect_timeout": 3})
+    return create_engine(
+        url,
+        pool_pre_ping=True,
+        skip_autocommit_rollback=True,
+        connect_args={"connect_timeout": 3},
+    )
 
 
 @asynccontextmanager
@@ -130,7 +142,8 @@ async def lifespan(app: FastAPI):
     try:
         # shortcut: creates the initial schema only, add migrations when the schema changes.
         SQLModel.metadata.create_all(engine)
-        app.state.engine = engine
+        # Each handler needs one statement. PostgreSQL commits the insert atomically.
+        app.state.engine = engine.execution_options(isolation_level="AUTOCOMMIT")
         provider = os.getenv("FRANKFURTER_BASE_URL", "https://api.frankfurter.dev")
         with httpx.Client(base_url=provider, timeout=5) as rates:
             app.state.rates = rates
@@ -149,28 +162,37 @@ conversion_duration = Histogram(
 )
 
 
-def get_session(request: Request) -> Iterator[Session]:
-    with Session(request.app.state.engine) as session:
-        yield session
+class RequestMetricsMiddleware:
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["path"] in {"/health", "/metrics"}:
+            await self.app(scope, receive, send)
+            return
+
+        started = perf_counter()
+        response_started = False
+
+        def observe(status: int) -> None:
+            request_count.labels(status=str(status)).inc()
+            duration.observe(perf_counter() - started)
+
+        async def send_response(message: Message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+                observe(message["status"])
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_response)
+        finally:
+            if not response_started:
+                observe(500)
 
 
-DatabaseSession = Annotated[Session, Depends(get_session)]
-
-
-@app.middleware("http")
-async def record_metrics(request: Request, call_next):
-    if request.url.path in {"/metrics", "/health"}:
-        return await call_next(request)
-
-    started_at = perf_counter()
-    status = 500
-    try:
-        response = await call_next(request)
-        status = response.status_code
-        return response
-    finally:
-        request_count.labels(status=str(status)).inc()
-        duration.observe(perf_counter() - started_at)
+app.add_middleware(RequestMetricsMiddleware)
 
 
 @app.get("/metrics", include_in_schema=False)
@@ -184,9 +206,10 @@ def metrics() -> Response:
         503: {"model": ErrorResponse, "description": "PostgreSQL is unavailable"}
     },
 )
-def health(session: DatabaseSession) -> dict[str, str]:
+def health(request: Request) -> dict[str, str]:
     try:
-        session.execute(text("SELECT 1"))
+        with request.app.state.engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
     except SQLAlchemyError:
         raise HTTPException(503, "Database unavailable") from None
     return {"status": "ok"}
@@ -208,9 +231,7 @@ def health(session: DatabaseSession) -> dict[str, str]:
         },
     },
 )
-def create_conversion(
-    conversion: ConversionRequest, session: DatabaseSession, request: Request
-) -> Conversion:
+def create_conversion(conversion: ConversionRequest, request: Request) -> RowMapping:
     try:
         with conversion_duration.labels("provider").time():
             response = request.app.state.rates.get(
@@ -228,14 +249,16 @@ def create_conversion(
     result = (conversion.amount * rate.rate).quantize(
         Decimal("0.01"), rounding=ROUND_HALF_UP
     )
-    record = Conversion(
-        **conversion.model_dump(), rate=rate.rate, rate_date=rate.date, result=result
-    )
-    with conversion_duration.labels("database").time():
-        session.add(record)
-        session.commit()
-        session.refresh(record)
-    return record
+    values = conversion.model_dump() | {
+        "rate": rate.rate,
+        "rate_date": rate.date,
+        "result": result,
+    }
+    with (
+        conversion_duration.labels("database").time(),
+        request.app.state.engine.begin() as connection,
+    ):
+        return connection.execute(insert_conversion, values).mappings().one()
 
 
 @app.get(
@@ -243,7 +266,6 @@ def create_conversion(
     response_model=list[ConversionResponse],
     responses=RATE_LIMIT_RESPONSE,
 )
-def list_conversions(session: DatabaseSession) -> list[Conversion]:
-    return list(
-        session.exec(select(Conversion).order_by(Conversion.id.desc()).limit(50))
-    )
+def list_conversions(request: Request) -> Sequence[RowMapping]:
+    with request.app.state.engine.connect() as connection:
+        return connection.execute(latest_conversions).mappings().all()
