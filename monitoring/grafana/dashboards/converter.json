@@ -1,36 +1,93 @@
 {
   "uid": "currency-converter",
-  "title": "Currency Converter",
+  "title": "Конвертер валют",
   "schemaVersion": 39,
+  "graphTooltip": 1,
   "refresh": "5s",
   "time": {"from": "now-15m", "to": "now"},
   "panels": [
     {
       "id": 1,
       "type": "timeseries",
-      "title": "Requests per second",
-      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 0},
+      "title": "Запросы к API в секунду",
+      "description": "Число обработанных запросов в секунду. Служебные запросы к /health и /metrics исключены.",
+      "gridPos": {"h": 9, "w": 12, "x": 0, "y": 0},
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "fieldConfig": {"defaults": {"unit": "reqps"}},
-      "targets": [{"refId": "A", "expr": "sum(rate(http_requests_total{job=\"converter\"}[$__rate_interval]))"}]
+      "fieldConfig": {"defaults": {
+        "unit": "suffix: запр/с",
+        "decimals": 1,
+        "min": 0,
+        "color": {"mode": "fixed", "fixedColor": "blue"},
+        "custom": {"lineWidth": 2, "fillOpacity": 12}
+      }},
+      "targets": [{
+        "refId": "A",
+        "legendFormat": "Запросы",
+        "expr": "sum(rate(http_requests_total{job=\"converter\"}[$__rate_interval])) or on() 0 * (max(up{job=\"converter\"}) == 1)"
+      }]
     },
     {
       "id": 2,
       "type": "timeseries",
-      "title": "Server error rate (5xx)",
-      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 0},
+      "title": "Доля ошибок сервера (5xx)",
+      "description": "Процент ответов с кодами 5xx. При отсутствии запросов процент не рассчитывается, поэтому линия прерывается.",
+      "gridPos": {"h": 9, "w": 12, "x": 12, "y": 0},
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "fieldConfig": {"defaults": {"unit": "percentunit"}},
-      "targets": [{"refId": "A", "expr": "(sum(rate(http_requests_total{job=\"converter\",status=~\"5..\"}[$__rate_interval])) or 0 * sum(rate(http_requests_total{job=\"converter\"}[$__rate_interval]))) / sum(rate(http_requests_total{job=\"converter\"}[$__rate_interval]))"}]
+      "fieldConfig": {"defaults": {
+        "unit": "percent",
+        "decimals": 2,
+        "min": 0,
+        "color": {"mode": "fixed", "fixedColor": "red"},
+        "custom": {"lineWidth": 2, "axisSoftMax": 1}
+      }},
+      "targets": [{
+        "refId": "A",
+        "legendFormat": "Ответы 5xx",
+        "expr": "100 * (sum(rate(http_requests_total{job=\"converter\",status=~\"5..\"}[$__rate_interval])) or on() vector(0)) / (sum(rate(http_requests_total{job=\"converter\"}[$__rate_interval])) > 0)"
+      }]
     },
     {
       "id": 3,
       "type": "timeseries",
-      "title": "Response time p95",
-      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 0},
+      "title": "Время ответа p95",
+      "description": "Примерно 95% запросов обрабатываются за это время или быстрее. Измеряется время внутри FastAPI. Без запросов точек на графике нет.",
+      "gridPos": {"h": 9, "w": 12, "x": 0, "y": 9},
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "fieldConfig": {"defaults": {"unit": "s"}},
-      "targets": [{"refId": "A", "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"converter\"}[$__rate_interval])))"}]
+      "fieldConfig": {"defaults": {
+        "unit": "suffix: мс",
+        "decimals": 1,
+        "min": 0,
+        "color": {"mode": "fixed", "fixedColor": "purple"},
+        "custom": {"lineWidth": 2, "fillOpacity": 12, "spanNulls": false}
+      }},
+      "targets": [{
+        "refId": "A",
+        "legendFormat": "p95",
+        "expr": "1000 * histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"converter\"}[$__rate_interval]))) and on() (sum(rate(http_request_duration_seconds_count{job=\"converter\"}[$__rate_interval])) > 0)"
+      }]
+    },
+    {
+      "id": 4,
+      "type": "state-timeline",
+      "title": "Доступность сбора метрик",
+      "description": "Зелёный участок означает, что Prometheus получил метрики от API. Красный означает сбой опроса.",
+      "gridPos": {"h": 9, "w": 12, "x": 12, "y": 9},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {
+        "color": {"mode": "thresholds"},
+        "mappings": [{"type": "value", "options": {
+          "0": {"text": "Нет связи", "color": "red"},
+          "1": {"text": "Метрики доступны", "color": "green"}
+        }}],
+        "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "green", "value": 1}]},
+        "custom": {"fillOpacity": 75, "spanNulls": false}
+      }},
+      "options": {"mergeValues": true, "showValue": "auto", "rowHeight": 0.6, "legend": {"showLegend": false}},
+      "targets": [{
+        "refId": "A",
+        "legendFormat": "Экспорт метрик API",
+        "expr": "up{job=\"converter\"}"
+      }]
     }
   ]
 }
