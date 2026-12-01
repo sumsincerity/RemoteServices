@@ -78,7 +78,7 @@ python -m uvicorn app.main:app --reload
 
 ### Нагрузочный тест В3
 
-[JMeter-план](loadtest/converter.jmx) проверяет `GET /health`, `POST /conversions` и `GET /conversions`. Он поднимает нагрузку ступенями по 20 секунд с 2, 5 и 10 клиентами. Каждый поток запоминает идентификатор из своего ответа POST и находит запись с этим идентификатором и ожидаемым результатом в истории. В адресе API используются свойства `host`, `port` и `protocol`.
+[JMeter-план](loadtest/converter.jmx) проверяет `GET /health`, `POST /conversions` и `GET /conversions`. Он поднимает нагрузку ступенями по 20 секунд с 2, 4 и 8 клиентами и делает паузу 150 мс перед запросом. Каждый поток запоминает идентификатор из своего ответа POST и находит запись с этим идентификатором и ожидаемым результатом в истории. В адресе API используются свойства `host`, `port` и `protocol`.
 
 После обычного деплоя отдельный Compose-проект `remoteservices-loadtest` поднимается на VPS. У него свои PostgreSQL, статическая заглушка Frankfurter, Prometheus и Grafana. JMeter работает на GitHub-hosted runner и обращается к тестовому API через SSH-туннель на `127.0.0.1:18080` VPS. Из этого же туннеля доступен дашборд тестового стенда по пути `/grafana/d/currency-converter/currency-converter`. На pull request короткий прогон проверяет сам JMX и экспорт Grafana в одноразовом стеке.
 
