@@ -1,0 +1,74 @@
+name: Pull request checks
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pull-request-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Lint and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/lint-test
+
+  contract:
+    name: Verify OpenAPI contract with Schemathesis
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/openapi-contract
+
+  build:
+    name: Build and scan image with Trivy
+    needs: contract
+    runs-on: ${{ vars.DEPLOY_ARCH == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/build-scan
+
+  loadtest-smoke:
+    name: Verify JMeter and Grafana on the PR
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/load-tools
+      - name: Exercise the test plan and dashboard in an isolated stack
+        shell: bash
+        run: |
+          POSTGRES_PASSWORD=$(openssl rand -hex 24)
+          GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 24)
+          export POSTGRES_PASSWORD GRAFANA_ADMIN_PASSWORD
+          compose=(docker compose -p converter-pr -f docker-compose.yml -f loadtest/compose.yml)
+          trap '"${compose[@]}" down --volumes' EXIT
+          "${compose[@]}" up --build --detach --wait --wait-timeout 180 loadtest-proxy grafana
+          mkdir -p loadtest/results
+          jmeter -n -t loadtest/converter.jmx -Jhost=127.0.0.1 -Jport=18080 -Jstep_seconds=8 \
+            -l loadtest/results/results.jtl -j loadtest/results/jmeter.log -e -o loadtest/results/html
+          python3 loadtest/check_results.py loadtest/results/results.jtl
+          python loadtest/capture_dashboard.py loadtest/results http://localhost:18080
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: loadtest-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          path: loadtest/results/

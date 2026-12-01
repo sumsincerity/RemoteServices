@@ -1,0 +1,34 @@
+name: Build and scan the API image
+description: Verify the runtime UID and scan the same image with Trivy before release
+outputs:
+  image:
+    description: Local image tag verified by Trivy
+    value: ${{ steps.image.outputs.image }}
+runs:
+  using: composite
+  steps:
+    - name: Build and verify image
+      id: image
+      shell: bash
+      run: |
+        image="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_SHA"
+        docker build --tag "$image" \
+          --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+          --label "org.opencontainers.image.revision=$GITHUB_SHA" .
+        test "$(docker run --rm --entrypoint id "$image" -u)" = 10001
+        printf 'image=%s\n' "$image" >> "$GITHUB_OUTPUT"
+    - name: Scan image for critical vulnerabilities with Trivy
+      shell: bash
+      env:
+        APP_IMAGE: ${{ steps.image.outputs.image }}
+      run: |
+        docker save "$APP_IMAGE" --output "$RUNNER_TEMP/trivy-image.tar"
+        docker run --rm --mount "type=bind,src=$RUNNER_TEMP/trivy-image.tar,dst=/scan/image.tar,readonly" \
+          aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb \
+          image --input /scan/image.tar --scanners vuln --severity CRITICAL --exit-code 1 \
+          | tee "$RUNNER_TEMP/trivy.txt"
+    - uses: actions/upload-artifact@v7
+      if: ${{ always() }}
+      with:
+        name: trivy-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/trivy.txt

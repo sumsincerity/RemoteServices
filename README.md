@@ -60,7 +60,7 @@ python -m uvicorn app.main:app --reload
 
 ## Сборка и деплой
 
-[Workflow CI/CD](.github/workflows/ci-cd.yml) запускается на pull request в `main`, при пуше в `main` и вручную. На GitHub-hosted runner выполняются Ruff и pytest с PostgreSQL. Сборка проверяет, что контейнер работает с UID `10001`. Стадия `build` в [Dockerfile](Dockerfile) устанавливает зависимости, а `runtime` получает готовое окружение и код FastAPI.
+[Проверки pull request](.github/workflows/pull-request.yml) выполняют линтинг, тесты с PostgreSQL, проверку OpenAPI, сборку со сканированием и короткий прогон JMeter с Grafana. [Релизный CI/CD](.github/workflows/ci-cd.yml) запускается при обновлении `main` или вручную. Он повторяет проверки кода, контракта и образа, публикует образ в GHCR и после деплоя запускает полный JMeter на отдельной машине. На GitHub-hosted runner выполняются Ruff и pytest с PostgreSQL. Сборка проверяет, что контейнер работает с UID `10001`. Стадия `build` в [Dockerfile](Dockerfile) устанавливает зависимости, а `runtime` получает готовое окружение и код FastAPI.
 
 Сборка из `main` публикуется в GitHub Container Registry как `ghcr.io/sumsincerity/remoteservices:<SHA-коммита>`. На VPS workflow получает образ из GHCR и запускает Compose с `--no-build`. Для публикации и загрузки используется `GITHUB_TOKEN` с правами `packages: write` и `packages: read` соответственно.
 
