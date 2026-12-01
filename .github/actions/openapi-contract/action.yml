@@ -1,0 +1,28 @@
+name: Verify the OpenAPI contract
+description: Exercise the isolated service with Schemathesis and upload the JUnit report
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v6
+      with:
+        python-version: '3.13'
+    - name: Install Schemathesis
+      shell: bash
+      run: python -m pip install schemathesis==4.34.4
+    - name: Test the OpenAPI contract in an isolated stack
+      shell: bash
+      run: |
+        POSTGRES_PASSWORD=$(openssl rand -hex 24)
+        export POSTGRES_PASSWORD GRAFANA_ADMIN_PASSWORD=unused
+        compose=(docker compose -p remoteservices-contract -f docker-compose.yml -f loadtest/compose.yml)
+        trap '"${compose[@]}" down --volumes' EXIT
+        "${compose[@]}" up --build --detach --wait --wait-timeout 120 loadtest-proxy
+        schemathesis run http://127.0.0.1:18080/openapi.json --wait-for-schema 15 \
+          --phases examples,coverage,fuzzing --max-examples 30 \
+          --checks not_a_server_error,status_code_conformance,content_type_conformance,response_schema_conformance,positive_data_acceptance \
+          --report junit --report-junit-path "$RUNNER_TEMP/openapi-contract.xml"
+    - uses: actions/upload-artifact@v7
+      if: ${{ always() }}
+      with:
+        name: openapi-contract-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/openapi-contract.xml
