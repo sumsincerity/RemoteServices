@@ -19,6 +19,10 @@
             <stringProp name="Header.name">Content-Type</stringProp>
             <stringProp name="Header.value">application/json</stringProp>
           </elementProp>
+          <elementProp name="" elementType="Header">
+            <stringProp name="Header.name">Accept-Encoding</stringProp>
+            <stringProp name="Header.value">gzip</stringProp>
+          </elementProp>
         </collectionProp>
       </HeaderManager>
       <hashTree />
@@ -86,6 +90,13 @@
           </elementProp>
         </HTTPSamplerProxy>
         <hashTree>
+          <JSONPostProcessor guiclass="JSONPostProcessorGui" testclass="JSONPostProcessor" testname="Save this thread's conversion ID" enabled="true">
+            <stringProp name="JSONPostProcessor.referenceNames">conversion_id</stringProp>
+            <stringProp name="JSONPostProcessor.jsonPathExprs">$.id</stringProp>
+            <stringProp name="JSONPostProcessor.match_numbers">1</stringProp>
+            <stringProp name="JSONPostProcessor.defaultValues">-1</stringProp>
+          </JSONPostProcessor>
+          <hashTree />
           <ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="HTTP 201" enabled="true">
             <collectionProp name="Asserion.test_strings">
               <stringProp name="201">201</stringProp>
@@ -118,8 +129,8 @@
             <intProp name="Assertion.test_type">8</intProp>
           </ResponseAssertion>
           <hashTree />
-          <JSONPathAssertion guiclass="JSONPathAssertionGui" testclass="JSONPathAssertion" testname="$[0].result equals 11.25" enabled="true">
-            <stringProp name="JSON_PATH">$[0].result</stringProp>
+          <JSONPathAssertion guiclass="JSONPathAssertionGui" testclass="JSONPathAssertion" testname="History contains this conversion ID and result" enabled="true">
+            <stringProp name="JSON_PATH">$[?(@.id == ${conversion_id})].result</stringProp>
             <stringProp name="EXPECTED_VALUE">^11\.25$</stringProp>
             <boolProp name="JSONVALIDATION">true</boolProp>
             <boolProp name="ISREGEX">true</boolProp>

@@ -37,13 +37,13 @@ jobs:
       - name: Run tests against PostgreSQL
         shell: bash
         run: |
-          export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
-          export POSTGRES_PORT=55432
+          POSTGRES_PASSWORD=$(openssl rand -hex 24)
+          export POSTGRES_PASSWORD POSTGRES_PORT=55432
           docker run --rm --detach --name converter-ci-db \
             --env POSTGRES_USER=converter --env POSTGRES_DB=converter --env POSTGRES_PASSWORD \
             --publish "127.0.0.1:$POSTGRES_PORT:5432" postgres:17-alpine
           trap 'docker stop converter-ci-db >/dev/null' EXIT
-          for attempt in {1..30}; do
+          for _ in {1..30}; do
             if docker exec converter-ci-db pg_isready -h 127.0.0.1 -U converter -d converter; then
               python -m pytest -q
               exit
@@ -69,19 +69,47 @@ jobs:
       - name: Test the OpenAPI contract in an isolated stack
         shell: bash
         run: |
-          export POSTGRES_PASSWORD="$(openssl rand -hex 24)" GRAFANA_ADMIN_PASSWORD=unused
+          POSTGRES_PASSWORD=$(openssl rand -hex 24)
+          export POSTGRES_PASSWORD GRAFANA_ADMIN_PASSWORD=unused
           compose=(docker compose -p remoteservices-contract -f docker-compose.yml -f loadtest/compose.yml)
           trap '"${compose[@]}" down --volumes' EXIT
           "${compose[@]}" up --build --detach --wait --wait-timeout 120 loadtest-proxy
           schemathesis run http://127.0.0.1:18080/openapi.json --wait-for-schema 15 \
             --phases examples,coverage,fuzzing --max-examples 30 \
-            --checks not_a_server_error,status_code_conformance,content_type_conformance,response_schema_conformance \
+            --checks not_a_server_error,status_code_conformance,content_type_conformance,response_schema_conformance,positive_data_acceptance \
             --report junit --report-junit-path "$RUNNER_TEMP/openapi-contract.xml"
       - uses: actions/upload-artifact@v7
         if: ${{ always() }}
         with:
           name: openapi-contract-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/openapi-contract.xml
+
+  loadtest-smoke:
+    name: Verify JMeter and Grafana on the PR
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/load-tools
+      - name: Exercise the test plan and dashboard in an isolated stack
+        shell: bash
+        run: |
+          POSTGRES_PASSWORD=$(openssl rand -hex 24)
+          GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 24)
+          export POSTGRES_PASSWORD GRAFANA_ADMIN_PASSWORD
+          compose=(docker compose -p converter-pr -f docker-compose.yml -f loadtest/compose.yml)
+          trap '"${compose[@]}" down --volumes' EXIT
+          "${compose[@]}" up --build --detach --wait --wait-timeout 180 loadtest-proxy grafana
+          bash loadtest/run.sh -Jhost=127.0.0.1 -Jport=18080 -Jstep_seconds=8
+          python loadtest/capture_dashboard.py loadtest/results http://127.0.0.1:18080
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: loadtest-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          path: loadtest/results/
 
   build:
     name: Build image
@@ -168,9 +196,17 @@ jobs:
           printf '%s\n' "$GHCR_TOKEN" | docker --config "$registry_config" login ghcr.io \
             --username "$GITHUB_ACTOR" --password-stdin
           docker --config "$registry_config" pull "$APP_IMAGE"
+          if [[ -n "$ROLLBACK_SHA" ]]; then
+            docker compose run --rm --no-deps -T -e PGOPTIONS='-c default_transaction_read_only=on' \
+              api python - < .github/scripts/check_rollback.py
+          fi
           docker compose up --detach --no-build --wait --wait-timeout 120
-          curl --fail --silent --show-error --max-time 10 http://127.0.0.1:8000/health
-          curl --fail --silent --show-error --max-time 10 http://127.0.0.1/health
+          docker compose exec -T public-api nginx -t
+          docker compose exec -T public-api nginx -s reload
+          for origin in http://127.0.0.1:8000 http://127.0.0.1; do
+            curl --fail --silent --show-error --max-time 10 "$origin/health"
+            curl --fail --silent --show-error --max-time 10 --output /dev/null "$origin/conversions"
+          done
           deployed_image=$(docker inspect --format '{{.Config.Image}}' "$(docker compose ps --quiet api)")
           test "$deployed_image" = "$APP_IMAGE"
           printf '\nDeployed image: %s\n' "$deployed_image"
@@ -189,11 +225,13 @@ jobs:
         shell: bash
         run: |
           export APP_IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_SHA"
-          export POSTGRES_PASSWORD="$(openssl rand -hex 24)" GRAFANA_ADMIN_PASSWORD=unused
+          POSTGRES_PASSWORD=$(openssl rand -hex 24)
+          GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 24)
+          export POSTGRES_PASSWORD GRAFANA_ADMIN_PASSWORD
           docker image inspect "$APP_IMAGE" >/dev/null
           compose=(docker compose -p remoteservices-loadtest -f docker-compose.yml -f loadtest/compose.yml)
           "${compose[@]}" down --volumes
-          "${compose[@]}" up --detach --no-build --wait --wait-timeout 120 loadtest-proxy
+          "${compose[@]}" up --detach --no-build --wait --wait-timeout 180 loadtest-proxy grafana
 
   loadtest:
     name: JMeter load test
@@ -204,21 +242,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '17'
-      - name: Install Apache JMeter
-        shell: bash
-        run: |
-          archive=apache-jmeter-5.6.3.tgz
-          checksum=5978a1a35edb5a7d428e270564ff49d2b1b257a65e17a759d259a9283fc17093e522fe46f474a043864aea6910683486340706d745fcdf3db1505fd71e689083
-          cd "$RUNNER_TEMP"
-          curl -fsSL --retry 2 --max-time 90 "https://dlcdn.apache.org/jmeter/binaries/$archive" --output "$archive" ||
-            curl -fsSL --retry 2 --max-time 90 "https://archive.apache.org/dist/jmeter/binaries/$archive" --output "$archive"
-          printf '%s  %s\n' "$checksum" "$archive" | sha512sum -c -
-          tar -xzf "$archive"
-          printf '%s\n' "$RUNNER_TEMP/apache-jmeter-5.6.3/bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/load-tools
       - name: Run JMeter through the SSH tunnel
         shell: bash
         env:
@@ -232,11 +256,8 @@ jobs:
           umask 077
           ssh_dir=$(mktemp -d)
           target="jmeter-tunnel@$LOADTEST_SSH_HOST"
-          cleanup() {
-            ssh -S "$ssh_dir/socket" -O exit "$target" >/dev/null 2>&1 || true
-            rm -rf -- "$ssh_dir"
-          }
-          trap cleanup EXIT
+          trap 'ssh -S "$ssh_dir/socket" -O exit "$target" >/dev/null 2>&1 || true
+                rm -rf -- "$ssh_dir"' EXIT
           printf '%s\n' "$LOADTEST_SSH_KEY" > "$ssh_dir/key"
           printf '%s\n' "$LOADTEST_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
           ssh -M -S "$ssh_dir/socket" -fN -i "$ssh_dir/key" \
@@ -244,7 +265,10 @@ jobs:
             -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=10 -o ExitOnForwardFailure=yes \
             -L 127.0.0.1:18080:127.0.0.1:18080 "$target"
           curl -fsS --max-time 5 http://127.0.0.1:18080/health
-          bash loadtest/run.sh -Jhost=127.0.0.1 -Jport=18080
+          test_status=0
+          bash loadtest/run.sh -Jhost=127.0.0.1 -Jport=18080 || test_status=$?
+          python loadtest/capture_dashboard.py loadtest/results http://127.0.0.1:18080
+          exit "$test_status"
       - uses: actions/upload-artifact@v7
         if: ${{ always() }}
         with:

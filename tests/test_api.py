@@ -108,14 +108,14 @@ def client(database):
     ],
 )
 def test_conversion_rounds_and_persists(client, monkeypatch, payload, rate, result):
-    def get_rate(url, *, timeout):
-        assert url == (
+    def get_rate(request, **kwargs):
+        assert str(request.url) == (
             f"https://api.frankfurter.dev/v2/rate/{payload['source']}/{payload['target']}"
         )
-        assert timeout == 5
-        return httpx.Response(200, json=rate, request=httpx.Request("GET", url))
+        assert request.extensions["timeout"]["read"] == 5
+        return httpx.Response(200, json=rate, request=request)
 
-    monkeypatch.setattr(main.httpx, "get", get_rate)
+    monkeypatch.setattr(main.app.state.rates, "send", get_rate)
     response = client.post("/conversions", json=payload)
 
     assert response.status_code == 201
@@ -158,15 +158,14 @@ def test_invalid_conversion(client, monkeypatch, invalid):
     def unexpected_request(*args, **kwargs):
         pytest.fail("Invalid input reached the rate provider")
 
-    monkeypatch.setattr(main.httpx, "get", unexpected_request)
+    monkeypatch.setattr(main.app.state.rates, "send", unexpected_request)
     assert client.post("/conversions", json=PAYLOAD | invalid).status_code == 422
     assert client.get("/conversions").json() == []
 
 
 @pytest.mark.parametrize("failure", ["timeout", "http", "malformed", "wrong-pair"])
 def test_provider_failure_does_not_create_history(client, monkeypatch, failure):
-    def get_rate(url, *, timeout):
-        request = httpx.Request("GET", url)
+    def get_rate(request, **kwargs):
         if failure == "timeout":
             raise httpx.ReadTimeout("Test timeout", request=request)
         if failure == "http":
@@ -175,7 +174,7 @@ def test_provider_failure_does_not_create_history(client, monkeypatch, failure):
             return httpx.Response(200, content=b"unparseable", request=request)
         return httpx.Response(200, json=RATE | {"quote": "GBP"}, request=request)
 
-    monkeypatch.setattr(main.httpx, "get", get_rate)
+    monkeypatch.setattr(main.app.state.rates, "send", get_rate)
     assert client.post("/conversions", json=PAYLOAD).status_code == 502
     assert client.get("/conversions").json() == []
 

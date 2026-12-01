@@ -5,31 +5,63 @@ from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from time import perf_counter
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal, Self, get_args
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, WithJsonSchema, model_validator
 from sqlalchemy import URL, DateTime, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Field, Session, SQLModel, create_engine, select
 
 Currency = Literal["EUR", "USD", "GBP", "RUB"]
+CURRENCIES = get_args(Currency)
 Rate = Annotated[Decimal, Field(gt=0, max_digits=16, decimal_places=10)]
+Amount = Annotated[
+    Decimal,
+    Field(gt=0, max_digits=12, decimal_places=2),
+    WithJsonSchema(
+        {
+            "description": "Positive amount up to 9999999999.99, in units of 0.01.",
+            "anyOf": [
+                {
+                    "type": "number",
+                    "minimum": 0.01,
+                    "maximum": 9999999999.99,
+                    "multipleOf": 0.01,
+                },
+                {
+                    "type": "string",
+                    "pattern": r"^(?:[1-9][0-9]{0,9}(?:\.[0-9]{1,2})?|0\.(?:0[1-9]|[1-9][0-9]?))$",
+                },
+            ],
+        },
+        mode="validation",
+    ),
+]
 
 
 class ConversionRequest(BaseModel):
     model_config = ConfigDict(
         json_schema_extra={
+            "oneOf": [
+                {
+                    "properties": {
+                        "source": {"const": source},
+                        "target": {"enum": [c for c in CURRENCIES if c != source]},
+                    }
+                }
+                for source in CURRENCIES
+            ],
             "examples": [
                 {"amount": "10.00", "source": "EUR", "target": "USD"},
                 {"amount": "1000.00", "source": "RUB", "target": "USD"},
-            ]
+            ],
         }
     )
 
-    amount: Annotated[Decimal, Field(gt=0, max_digits=12, decimal_places=2)]
+    amount: Amount
     source: Currency
     target: Currency
 
@@ -75,6 +107,11 @@ class ErrorResponse(BaseModel):
     detail: str
 
 
+RATE_LIMIT_RESPONSE = {
+    429: {"model": ErrorResponse, "description": "Public request rate limit exceeded"}
+}
+
+
 def database_engine():
     url = URL.create(
         "postgresql+psycopg",
@@ -94,7 +131,10 @@ async def lifespan(app: FastAPI):
         # shortcut: creates the initial schema only, add migrations when the schema changes.
         SQLModel.metadata.create_all(engine)
         app.state.engine = engine
-        yield
+        provider = os.getenv("FRANKFURTER_BASE_URL", "https://api.frankfurter.dev")
+        with httpx.Client(base_url=provider, timeout=5) as rates:
+            app.state.rates = rates
+            yield
     finally:
         engine.dispose()
 
@@ -102,6 +142,11 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Currency Converter", version="1.0.0", lifespan=lifespan)
 request_count = Counter("http_requests_total", "Completed HTTP requests", ["status"])
 duration = Histogram("http_request_duration_seconds", "HTTP request processing time")
+conversion_duration = Histogram(
+    "conversion_step_duration_seconds",
+    "Time spent fetching the rate and saving a conversion",
+    ["step"],
+)
 
 
 def get_session(request: Request) -> Iterator[Session]:
@@ -133,7 +178,12 @@ def metrics() -> Response:
     return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
-@app.get("/health", responses={503: {"description": "PostgreSQL is unavailable"}})
+@app.get(
+    "/health",
+    responses={
+        503: {"model": ErrorResponse, "description": "PostgreSQL is unavailable"}
+    },
+)
 def health(session: DatabaseSession) -> dict[str, str]:
     try:
         session.execute(text("SELECT 1"))
@@ -147,6 +197,7 @@ def health(session: DatabaseSession) -> dict[str, str]:
     status_code=201,
     response_model=ConversionResponse,
     responses={
+        **RATE_LIMIT_RESPONSE,
         400: {
             "model": ErrorResponse,
             "description": "The request body could not be parsed",
@@ -158,12 +209,13 @@ def health(session: DatabaseSession) -> dict[str, str]:
     },
 )
 def create_conversion(
-    conversion: ConversionRequest, session: DatabaseSession
+    conversion: ConversionRequest, session: DatabaseSession, request: Request
 ) -> Conversion:
     try:
-        base_url = os.getenv("FRANKFURTER_BASE_URL", "https://api.frankfurter.dev")
-        url = f"{base_url}/v2/rate/{conversion.source}/{conversion.target}"
-        response = httpx.get(url, timeout=5)
+        with conversion_duration.labels("provider").time():
+            response = request.app.state.rates.get(
+                f"v2/rate/{conversion.source}/{conversion.target}"
+            )
         response.raise_for_status()
         rate = ExchangeRate.model_validate(
             json.loads(response.content, parse_float=Decimal)
@@ -179,12 +231,18 @@ def create_conversion(
     record = Conversion(
         **conversion.model_dump(), rate=rate.rate, rate_date=rate.date, result=result
     )
-    session.add(record)
-    session.commit()
+    with conversion_duration.labels("database").time():
+        session.add(record)
+        session.commit()
+        session.refresh(record)
     return record
 
 
-@app.get("/conversions", response_model=list[ConversionResponse])
+@app.get(
+    "/conversions",
+    response_model=list[ConversionResponse],
+    responses=RATE_LIMIT_RESPONSE,
+)
 def list_conversions(session: DatabaseSession) -> list[Conversion]:
     return list(
         session.exec(select(Conversion).order_by(Conversion.id.desc()).limit(50))

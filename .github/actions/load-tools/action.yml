@@ -1,0 +1,25 @@
+name: Install load test tools
+description: Install the pinned JMeter distribution and a browser for Grafana evidence
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: actions/setup-python@v6
+      with:
+        python-version: '3.13'
+    - name: Install Apache JMeter and Playwright
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      run: |
+        archive=apache-jmeter-5.6.3.tgz
+        checksum=5978a1a35edb5a7d428e270564ff49d2b1b257a65e17a759d259a9283fc17093e522fe46f474a043864aea6910683486340706d745fcdf3db1505fd71e689083
+        curl -fsSL --retry 2 --max-time 90 "https://dlcdn.apache.org/jmeter/binaries/$archive" --output "$archive" ||
+          curl -fsSL --retry 2 --max-time 90 "https://archive.apache.org/dist/jmeter/binaries/$archive" --output "$archive"
+        printf '%s  %s\n' "$checksum" "$archive" | sha512sum -c -
+        tar -xzf "$archive"
+        printf '%s\n' "$RUNNER_TEMP/apache-jmeter-5.6.3/bin" >> "$GITHUB_PATH"
+        python -m pip install playwright==1.56.0
+        python -m playwright install chromium --only-shell
