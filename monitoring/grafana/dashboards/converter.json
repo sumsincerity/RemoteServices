@@ -95,7 +95,13 @@
       "title": "Шаги конвертации p95",
       "gridPos": {"h": 7, "w": 24, "x": 0, "y": 18},
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "fieldConfig": {"defaults": {"unit": "s"}},
+      "fieldConfig": {
+        "defaults": {"unit": "s"},
+        "overrides": [
+          {"matcher": {"id": "byName", "options": "provider"}, "properties": [{"id": "displayName", "value": "Получение курса"}]},
+          {"matcher": {"id": "byName", "options": "database"}, "properties": [{"id": "displayName", "value": "Запись в базу"}]}
+        ]
+      },
       "targets": [{"refId": "A", "legendFormat": "{{step}}", "expr": "histogram_quantile(0.95, sum by (le, step) (rate(conversion_step_duration_seconds_bucket{job=\"converter\"}[$__rate_interval])))"}]
     }
   ]

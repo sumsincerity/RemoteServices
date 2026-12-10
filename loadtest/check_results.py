@@ -11,7 +11,10 @@ def main(path: str) -> int:
         samples = list(csv.DictReader(results))
 
     if not REQUIRED_REQUESTS.issubset(sample["label"] for sample in samples):
-        print("JMeter did not record all three required endpoints.", file=sys.stderr)
+        print(
+            "В результатах JMeter отсутствует хотя бы одна из трёх обязательных операций.",
+            file=sys.stderr,
+        )
         return 1
 
     elapsed = sorted(int(sample["elapsed"]) for sample in samples)
@@ -19,7 +22,7 @@ def main(path: str) -> int:
     errors = sum(sample["success"].lower() != "true" for sample in samples)
     p95 = elapsed[math.ceil(total * 0.95) - 1]
     print(
-        f"Samples: {total}, errors: {errors / total:.2%} (limit 1%), p95: {p95} ms (limit {P95_LIMIT_MS} ms)"
+        f"Запросов: {total}, ошибок: {errors / total:.2%} (порог 1%), p95: {p95} мс (порог {P95_LIMIT_MS} мс)"
     )
     return int(errors * 100 > total or p95 > P95_LIMIT_MS)
 

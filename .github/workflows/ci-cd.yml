@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       rollback_sha:
-        description: Full commit SHA of a previously deployed image
+        description: Полный SHA коммита ранее развёрнутого образа
         type: string
         required: false
 
@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   check:
-    name: Lint and test
+    name: Проверка кода и тесты
     if: ${{ !inputs.rollback_sha }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -30,7 +30,7 @@ jobs:
       - uses: ./.github/actions/lint-test
 
   contract:
-    name: Verify OpenAPI contract with Schemathesis
+    name: Проверка контракта OpenAPI с помощью Schemathesis
     needs: check
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -41,7 +41,7 @@ jobs:
       - uses: ./.github/actions/openapi-contract
 
   build:
-    name: Build and scan image with Trivy
+    name: Сборка образа и проверка с помощью Trivy
     needs: contract
     runs-on: ${{ vars.DEPLOY_ARCH == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 15
@@ -54,7 +54,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/build-scan
         id: image
-      - name: Publish image to GHCR
+      - name: Публикация образа в GHCR
         if: github.ref == 'refs/heads/main'
         shell: bash
         env:
@@ -65,7 +65,7 @@ jobs:
           docker push "$APP_IMAGE"
 
   deploy:
-    name: Deploy and smoke test
+    name: Развёртывание и проверка работоспособности
     needs: build
     if: >-
       !cancelled() && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true' &&
@@ -80,7 +80,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Pull, deploy and verify image
+      - name: Загрузка, развёртывание и проверка образа
         shell: bash
         env:
           COMPOSE_PROFILES: public
@@ -91,7 +91,7 @@ jobs:
         run: |
           target_sha="${ROLLBACK_SHA:-$GITHUB_SHA}"
           if [[ ! "$target_sha" =~ ^[0-9a-f]{40}$ ]]; then
-            echo 'The image tag must be a full 40-character Git commit SHA.' >&2
+            echo 'Тегом образа должен быть полный SHA коммита Git из 40 символов.' >&2
             exit 1
           fi
           export APP_IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}:$target_sha"
@@ -115,10 +115,10 @@ jobs:
           done
           deployed_image=$(docker inspect --format '{{.Config.Image}}' "$(docker compose ps --quiet api)")
           test "$deployed_image" = "$APP_IMAGE"
-          printf '\nDeployed image: %s\n' "$deployed_image"
+          printf '\nРазвёрнутый образ: %s\n' "$deployed_image"
 
   prepare-loadtest:
-    name: Prepare isolated load test stack
+    name: Подготовка изолированного нагрузочного стенда
     needs: deploy
     if: ${{ vars.LOADTEST_ENABLED == 'true' && !inputs.rollback_sha }}
     runs-on: [self-hosted, Linux, "${{ vars.DEPLOY_ARCH == 'arm64' && 'ARM64' || 'X64' }}", converter-deploy]
@@ -127,7 +127,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Start API, test PostgreSQL and Frankfurter stub
+      - name: Запуск API, тестовой базы PostgreSQL и заглушки Frankfurter
         shell: bash
         run: |
           export APP_IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_SHA"
@@ -135,13 +135,13 @@ jobs:
           GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 24)
           export POSTGRES_PASSWORD GRAFANA_ADMIN_PASSWORD
           docker image inspect "$APP_IMAGE" >/dev/null
-          docker info --format 'Load test host: {{.NCPU}} CPUs, {{.MemTotal}} bytes RAM, {{.Architecture}}'
+          docker info --format 'Нагрузочный стенд: процессоров {{.NCPU}}, память {{.MemTotal}} байт, архитектура {{.Architecture}}'
           compose=(docker compose -p remoteservices-loadtest -f docker-compose.yml -f loadtest/compose.yml)
           "${compose[@]}" down --volumes
           "${compose[@]}" up --detach --no-build --wait --wait-timeout 180 loadtest-proxy grafana
 
   loadtest:
-    name: JMeter load test
+    name: Нагрузочный тест JMeter
     needs: prepare-loadtest
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -150,16 +150,16 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/load-tools
-      - name: Run JMeter through the SSH tunnel
+      - name: Запуск JMeter через SSH-туннель
         shell: bash
         env:
           LOADTEST_SSH_HOST: ${{ vars.LOADTEST_SSH_HOST }}
           LOADTEST_SSH_KEY: ${{ secrets.LOADTEST_SSH_KEY }}
           LOADTEST_KNOWN_HOSTS: ${{ secrets.LOADTEST_KNOWN_HOSTS }}
         run: |
-          : "${LOADTEST_SSH_HOST:?Set LOADTEST_SSH_HOST}"
-          : "${LOADTEST_SSH_KEY:?Set LOADTEST_SSH_KEY}"
-          : "${LOADTEST_KNOWN_HOSTS:?Set LOADTEST_KNOWN_HOSTS}"
+          : "${LOADTEST_SSH_HOST:?Укажите LOADTEST_SSH_HOST}"
+          : "${LOADTEST_SSH_KEY:?Укажите LOADTEST_SSH_KEY}"
+          : "${LOADTEST_KNOWN_HOSTS:?Укажите LOADTEST_KNOWN_HOSTS}"
           umask 077
           ssh_dir=$(mktemp -d)
           target="jmeter-tunnel@$LOADTEST_SSH_HOST"
@@ -186,7 +186,7 @@ jobs:
           path: loadtest/results/
 
   cleanup-loadtest:
-    name: Remove isolated load test stack
+    name: Удаление изолированного нагрузочного стенда
     needs: [prepare-loadtest, loadtest]
     if: ${{ always() && needs.prepare-loadtest.result != 'skipped' }}
     runs-on: [self-hosted, Linux, "${{ vars.DEPLOY_ARCH == 'arm64' && 'ARM64' || 'X64' }}", converter-deploy]
@@ -195,7 +195,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Remove test containers and data
+      - name: Удаление тестовых контейнеров и данных
         env:
           POSTGRES_PASSWORD: unused
           GRAFANA_ADMIN_PASSWORD: unused

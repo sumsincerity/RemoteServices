@@ -1,13 +1,13 @@
-name: Build and scan the API image
-description: Verify the runtime UID and scan the same image with Trivy before release
+name: Сборка и сканирование образа API
+description: Проверяет UID пользователя контейнера и сканирует образ с помощью Trivy перед выпуском
 outputs:
   image:
-    description: Local image tag verified by Trivy
+    description: Тег локального образа, проверенного Trivy
     value: ${{ steps.image.outputs.image }}
 runs:
   using: composite
   steps:
-    - name: Build and verify image
+    - name: Сборка и проверка образа
       id: image
       shell: bash
       run: |
@@ -17,7 +17,7 @@ runs:
           --label "org.opencontainers.image.revision=$GITHUB_SHA" .
         test "$(docker run --rm --entrypoint id "$image" -u)" = 10001
         printf 'image=%s\n' "$image" >> "$GITHUB_OUTPUT"
-    - name: Scan image for critical vulnerabilities with Trivy
+    - name: Поиск критических уязвимостей в образе с помощью Trivy
       shell: bash
       env:
         APP_IMAGE: ${{ steps.image.outputs.image }}

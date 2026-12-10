@@ -1,4 +1,4 @@
-name: Pull request checks
+name: Проверки запроса на слияние
 
 on:
   pull_request:
@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   check:
-    name: Lint and test
+    name: Проверка кода и тесты
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -23,7 +23,7 @@ jobs:
       - uses: ./.github/actions/lint-test
 
   contract:
-    name: Verify OpenAPI contract with Schemathesis
+    name: Проверка контракта OpenAPI с помощью Schemathesis
     needs: check
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -34,7 +34,7 @@ jobs:
       - uses: ./.github/actions/openapi-contract
 
   build:
-    name: Build and scan image with Trivy
+    name: Сборка образа и проверка с помощью Trivy
     needs: contract
     runs-on: ${{ vars.DEPLOY_ARCH == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 15
@@ -45,7 +45,7 @@ jobs:
       - uses: ./.github/actions/build-scan
 
   loadtest-smoke:
-    name: Verify JMeter and Grafana on the PR
+    name: Проверка JMeter и Grafana перед слиянием
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -53,7 +53,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/load-tools
-      - name: Exercise the test plan and dashboard in an isolated stack
+      - name: Проверка тест-плана и дашборда на изолированном стенде
         shell: bash
         run: |
           POSTGRES_PASSWORD=$(openssl rand -hex 24)

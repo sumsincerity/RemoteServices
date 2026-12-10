@@ -25,7 +25,7 @@ Amount = Annotated[
     Field(gt=0, max_digits=12, decimal_places=2),
     WithJsonSchema(
         {
-            "description": "Positive amount up to 9999999999.99, in units of 0.01.",
+            "description": "Положительная сумма до 9 999 999 999,99 с точностью до сотых.",
             "anyOf": [
                 {
                     "type": "number",
@@ -70,7 +70,7 @@ class ConversionRequest(BaseModel):
     @model_validator(mode="after")
     def require_different_currencies(self) -> Self:
         if self.source == self.target:
-            raise ValueError("Source and target currencies must be different")
+            raise ValueError("Исходная и целевая валюты должны различаться")
         return self
 
 
@@ -115,7 +115,10 @@ class ErrorResponse(BaseModel):
 
 
 RATE_LIMIT_RESPONSE = {
-    429: {"model": ErrorResponse, "description": "Public request rate limit exceeded"}
+    429: {
+        "model": ErrorResponse,
+        "description": "Превышен лимит запросов к публичному API",
+    }
 }
 
 
@@ -140,9 +143,7 @@ def database_engine():
 async def lifespan(app: FastAPI):
     engine = database_engine()
     try:
-        # shortcut: creates the initial schema only, add migrations when the schema changes.
         SQLModel.metadata.create_all(engine)
-        # Each handler needs one statement. PostgreSQL commits the insert atomically.
         app.state.engine = engine.execution_options(isolation_level="AUTOCOMMIT")
         provider = os.getenv("FRANKFURTER_BASE_URL", "https://api.frankfurter.dev")
         with httpx.Client(base_url=provider, timeout=5) as rates:
@@ -152,12 +153,16 @@ async def lifespan(app: FastAPI):
         engine.dispose()
 
 
-app = FastAPI(title="Currency Converter", version="1.0.0", lifespan=lifespan)
-request_count = Counter("http_requests_total", "Completed HTTP requests", ["status"])
-duration = Histogram("http_request_duration_seconds", "HTTP request processing time")
+app = FastAPI(title="Конвертер валют", version="1.0.0", lifespan=lifespan)
+request_count = Counter(
+    "http_requests_total", "Количество обработанных HTTP-запросов", ["status"]
+)
+duration = Histogram(
+    "http_request_duration_seconds", "Время обработки HTTP-запроса до начала ответа"
+)
 conversion_duration = Histogram(
     "conversion_step_duration_seconds",
-    "Time spent fetching the rate and saving a conversion",
+    "Время получения курса и сохранения конвертации по этапам",
     ["step"],
 )
 
@@ -202,8 +207,12 @@ def metrics() -> Response:
 
 @app.get(
     "/health",
+    summary="Проверить доступность базы данных",
     responses={
-        503: {"model": ErrorResponse, "description": "PostgreSQL is unavailable"}
+        503: {
+            "model": ErrorResponse,
+            "description": "База данных PostgreSQL недоступна",
+        }
     },
 )
 def health(request: Request) -> dict[str, str]:
@@ -211,23 +220,24 @@ def health(request: Request) -> dict[str, str]:
         with request.app.state.engine.connect() as connection:
             connection.execute(text("SELECT 1"))
     except SQLAlchemyError:
-        raise HTTPException(503, "Database unavailable") from None
+        raise HTTPException(503, "База данных недоступна") from None
     return {"status": "ok"}
 
 
 @app.post(
     "/conversions",
+    summary="Создать конвертацию",
     status_code=201,
     response_model=ConversionResponse,
     responses={
         **RATE_LIMIT_RESPONSE,
         400: {
             "model": ErrorResponse,
-            "description": "The request body could not be parsed",
+            "description": "Не удалось разобрать тело запроса",
         },
         502: {
             "model": ErrorResponse,
-            "description": "Frankfurter could not provide an exchange rate",
+            "description": "Не удалось получить курс валют у Frankfurter",
         },
     },
 )
@@ -242,9 +252,9 @@ def create_conversion(conversion: ConversionRequest, request: Request) -> RowMap
             json.loads(response.content, parse_float=Decimal)
         )
         if (rate.base, rate.quote) != (conversion.source, conversion.target):
-            raise ValueError("Unexpected currency pair")
+            raise ValueError("Получен курс для другой валютной пары")
     except (httpx.HTTPError, ValueError):
-        raise HTTPException(502, "Exchange rate unavailable") from None
+        raise HTTPException(502, "Курс валют недоступен") from None
 
     result = (conversion.amount * rate.rate).quantize(
         Decimal("0.01"), rounding=ROUND_HALF_UP
@@ -263,6 +273,7 @@ def create_conversion(conversion: ConversionRequest, request: Request) -> RowMap
 
 @app.get(
     "/conversions",
+    summary="Получить историю конвертаций",
     response_model=list[ConversionResponse],
     responses=RATE_LIMIT_RESPONSE,
 )

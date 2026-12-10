@@ -1,5 +1,5 @@
-name: Install load test tools
-description: Install the pinned JMeter distribution and use the runner’s stable Chrome for Grafana
+name: Установка инструментов нагрузочного тестирования
+description: Устанавливает заданную версию JMeter и использует Chrome на раннере для снимка Grafana
 runs:
   using: composite
   steps:
@@ -10,7 +10,7 @@ runs:
     - uses: actions/setup-python@v6
       with:
         python-version: '3.13'
-    - name: Install Apache JMeter and Playwright
+    - name: Установка Apache JMeter и Playwright
       shell: bash
       working-directory: ${{ runner.temp }}
       run: |

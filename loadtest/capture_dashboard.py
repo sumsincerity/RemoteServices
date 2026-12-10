@@ -1,5 +1,3 @@
-"""Export the Grafana dashboard and its Prometheus data for the exact JMeter run."""
-
 import csv
 import json
 import sys
@@ -22,7 +20,7 @@ def main(directory: Path, origin: str):
         definition = json.load(result)
     panels = definition["dashboard"]["panels"]
     if not panels:
-        raise RuntimeError("The provisioned dashboard has no panels")
+        raise RuntimeError("На дашборде Grafana нет панелей")
     proxy = f"{grafana}/api/datasources/proxy/uid/prometheus/api/v1/query_range"
     queries = {
         "rps": 'sum(rate(http_requests_total{job="converter"}[20s]))',
@@ -38,7 +36,7 @@ def main(directory: Path, origin: str):
         with urlopen(f"{proxy}?{params}", timeout=15) as result:
             series = json.load(result)["data"]["result"]
         if not any(float(value) > 0 for item in series for _, value in item["values"]):
-            raise RuntimeError(f"No measured data in Grafana for {label}")
+            raise RuntimeError(f"В Grafana нет измерений для ряда {label}")
         evidence["series"][label] = series
     (directory / "prometheus.json").write_text(
         json.dumps(evidence, indent=2), encoding="utf-8"
@@ -52,7 +50,7 @@ def main(directory: Path, origin: str):
         page = browser.new_page(
             viewport={"width": 1500, "height": 1050}, device_scale_factor=1
         )
-        page.on("pageerror", lambda exc: print(f"Grafana UI: {exc}"))
+        page.on("pageerror", lambda exc: print(f"Ошибка интерфейса Grafana: {exc}"))
         page.on("requestfailed", lambda req: print(f"{req.failure}: {req.url}"))
         page.on("console", lambda msg: print(msg.text) if msg.type == "error" else None)
         page.on(

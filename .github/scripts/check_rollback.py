@@ -15,8 +15,10 @@ async def check():
                 response = await client.get(path)
                 response.raise_for_status()
                 if path == "/conversions" and not isinstance(response.json(), list):
-                    raise ValueError("The candidate cannot read conversion history")
-                print(f"Rollback candidate {path}: {response.status_code}")
+                    raise ValueError(
+                        "Выбранная версия не может прочитать историю конвертаций"
+                    )
+                print(f"Проверка версии для отката {path}: HTTP {response.status_code}")
 
 
 asyncio.run(check())

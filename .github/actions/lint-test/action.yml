@@ -1,12 +1,12 @@
-name: Lint and test
-description: Run Ruff and the PostgreSQL integration tests
+name: Проверка кода и тесты
+description: Запускает Ruff и интеграционные тесты с PostgreSQL
 runs:
   using: composite
   steps:
     - uses: actions/setup-python@v6
       with:
         python-version: '3.13'
-    - name: Lint and test against PostgreSQL
+    - name: Проверка кода и запуск тестов с PostgreSQL
       shell: bash
       run: |
         python -m pip install -r requirements-dev.txt

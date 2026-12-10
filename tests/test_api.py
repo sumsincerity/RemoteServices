@@ -29,7 +29,8 @@ def postgres():
     docker = which("docker")
     if docker is None:
         pytest.exit(
-            "Start Docker or configure a test PostgreSQL (see README.md).", returncode=2
+            "Запустите Docker или настройте тестовую базу PostgreSQL по инструкции в README.md.",
+            returncode=2,
         )
 
     container = f"remoteservices-test-{uuid4().hex}"
@@ -62,7 +63,7 @@ def postgres():
             yield
     except subprocess.CalledProcessError:
         pytest.exit(
-            "Could not start temporary PostgreSQL. Check Docker output above.",
+            "Не удалось запустить временную базу PostgreSQL. Проверьте вывод Docker выше.",
             returncode=2,
         )
     finally:
@@ -170,7 +171,7 @@ def test_history_returns_latest_50(client, database):
 )
 def test_invalid_conversion(client, monkeypatch, invalid):
     def unexpected_request(*args, **kwargs):
-        pytest.fail("Invalid input reached the rate provider")
+        pytest.fail("Запрос с некорректными данными дошёл до поставщика курсов")
 
     monkeypatch.setattr(main.app.state.rates, "send", unexpected_request)
     assert client.post("/conversions", json=PAYLOAD | invalid).status_code == 422
@@ -181,11 +182,13 @@ def test_invalid_conversion(client, monkeypatch, invalid):
 def test_provider_failure_does_not_create_history(client, monkeypatch, failure):
     def get_rate(request, **kwargs):
         if failure == "timeout":
-            raise httpx.ReadTimeout("Test timeout", request=request)
+            raise httpx.ReadTimeout(
+                "Истекло время ожидания тестового запроса", request=request
+            )
         if failure == "http":
             return httpx.Response(503, request=request)
         if failure == "malformed":
-            return httpx.Response(200, content=b"unparseable", request=request)
+            return httpx.Response(200, content=b"?", request=request)
         return httpx.Response(200, json=RATE | {"quote": "GBP"}, request=request)
 
     monkeypatch.setattr(main.app.state.rates, "send", get_rate)
